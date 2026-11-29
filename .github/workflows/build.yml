@@ -272,8 +272,13 @@ jobs:
               orig = text
 
               text = re.sub(
-                  r'\bu\s*=\s*sc\.reactiveMaskTextureUsage\s*;',
-                  'u = 0;',
+                  r'\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*sc\.reactiveMaskTextureUsage\s*;',
+                  r'\1 = 0;',
+                  text,
+              )
+              text = re.sub(
+                  r'\bsc\.reactiveMaskTextureUsage\b',
+                  '0',
                   text,
               )
 
