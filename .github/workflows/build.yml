@@ -259,6 +259,48 @@ jobs:
           print(f"Updated blue chakra UI assets in {overlay_path}")
           PY
 
+      - name: Patch MTL4FXTemporalScaler compatibility in nvn_mtl.m
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          for path in Path('.').rglob('nvn_mtl.m'):
+              text = path.read_text(encoding='utf-8', errors='replace')
+              orig = text
+
+              text = re.sub(
+                  r'\bu\s*=\s*sc\.reactiveMaskTextureUsage\s*;',
+                  'u = 0;',
+                  text,
+              )
+
+              props = [
+                  'colorContentOffsetX',
+                  'colorContentOffsetY',
+                  'depthContentOffsetX',
+                  'depthContentOffsetY',
+                  'motionContentOffsetX',
+                  'motionContentOffsetY',
+                  'reactiveMaskContentOffsetX',
+                  'reactiveMaskContentOffsetY',
+                  'outputOffsetX',
+                  'outputOffsetY',
+              ]
+              for prop in props:
+                  text = re.sub(
+                      rf'\bsc\.{prop}\s*=\s*([^;]+);',
+                      r'(void)(\1);',
+                      text,
+                  )
+
+              if text != orig:
+                  path.write_text(text, encoding='utf-8')
+                  print(f"Patched MTL4FXTemporalScaler properties in {path}")
+          PY
+
       - name: Build Unsigned IPA for iPhone 13 (Split RomFS + RAM 4GB Opt)
         env:
           DM_GAME: ${{ inputs.profile_id }}
@@ -302,7 +344,7 @@ jobs:
             exit 1
           fi
 
-          ROMFS_ARGS=(--romfs external)
+          ROMFS_ARGS=(--romfs separate)
           if ! python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
             ROMFS_ARGS=()
           fi
@@ -315,7 +357,7 @@ jobs:
               "${ROMFS_ARGS[@]}" \
               --env-file "$RUNNER_TEMP/bc.env" \
               --allow-other-metal; then
-              echo "--romfs external failed; retrying with --romfs bundle..."
+              echo "--romfs separate failed; retrying with --romfs bundle..."
               python "$BUILD_SCRIPT" \
                 "$GAME_DIR" \
                 -k "$RUNNER_TEMP/nxnative/prod.keys" \
