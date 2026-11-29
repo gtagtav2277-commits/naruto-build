@@ -1,0 +1,375 @@
+name: NxNative - Naruto Storm 4 (Blue UI + Split RomFS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Choose the target device and texture support path"
+        required: true
+        type: choice
+        default: "iPhone 15 or older (BC fallback)"
+        options:
+          - "iPhone 15 Pro/Pro Max or newer (standard)"
+          - "iPhone 15 or older (BC fallback)"
+      profile_id:
+        description: "Optional nxnative profile ID override (leave blank for automatic detection)"
+        required: false
+        type: string
+        default: "010008300E0F2000"
+      low_memory_mode:
+        description: "Enable extra memory and GPU load reduction flags for older iPhones"
+        required: true
+        type: choice
+        default: "true"
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout BC fallback version
+        if: inputs.device == 'iPhone 15 or older (BC fallback)'
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+
+      - name: Checkout standard nxnative version
+        if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
+        uses: actions/checkout@v4
+        with:
+          repository: LNPANDY/NX2Apple
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross glslang unar
+          python -m pip install --upgrade pip
+          python -m pip install \
+            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown pillow
+
+      - name: Download game files and keys
+        env:
+          GAME_URL: ${{ secrets.Game_URL }}
+          UPDATE_URL: ${{ secrets.Update_URL }}
+          DLC_URL: ${{ secrets.DLC_URL }}
+          KEYS_URL: ${{ secrets.Keys_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          mkdir -p "$WORK"
+
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "::error::A required download URL is empty."
+              exit 1
+            fi
+
+            file_id="$(python - "$url" <<'PY'
+          import re
+          import sys
+          from urllib.parse import urlparse, parse_qs
+
+          url = sys.argv[1].strip()
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          file_id = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              elif query.get("id"):
+                  file_id = query["id"][0]
+
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
+
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
+
+          print(file_id)
+          PY
+          )"
+
+            echo "Downloading $(basename "$output")..."
+            gdown "$file_id" -O "$output"
+
+            if [[ ! -s "$output" ]]; then
+              echo "::error::Downloaded file is empty."
+              exit 1
+            fi
+          }
+
+          download_file "$GAME_URL" "$WORK/game.download"
+          download_file "$KEYS_URL" "$WORK/prod.keys"
+
+          if [[ -n "${UPDATE_URL:-}" ]]; then
+            download_file "$UPDATE_URL" "$WORK/update.download"
+          fi
+
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+
+      - name: Extract archives and prepare Game Packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          mkdir -p "$GAME_DIR"
+
+          python - "$WORK" "$GAME_DIR" <<'PY'
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          package_extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+          archive_signatures = (
+              b"Rar!\x1a\x07\x00",
+              b"Rar!\x1a\x07\x01\x00",
+              b"PK\x03\x04",
+              b"PK\x05\x06",
+              b"PK\x07\x08",
+              b"7z\xbc\xaf\x27\x1c",
+          )
+
+          def detect_package_type(path):
+              with path.open("rb") as f:
+                  header = f.read(0x110)
+              if header[:4] == b"PFS0":
+                  return ".nsp"
+              if header[:4] == b"HEAD" or header[0x100:0x104] == b"HEAD":
+                  return ".xci"
+              return None
+
+          def add_package(source, label):
+              target = game_dir / source.name
+              if target.exists():
+                  return
+              shutil.copy2(source, target)
+              print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          def process_download(label):
+              source = work / f"{label}.download"
+              if not source.exists():
+                  return
+              with source.open("rb") as f:
+                  signature = f.read(0x110)
+              is_archive = any(signature.startswith(magic) for magic in archive_signatures)
+
+              if is_archive:
+                  extract_dir = work / f"extracted-{label}"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+                  for p in sorted(extract_dir.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in package_extensions:
+                          add_package(p, label)
+              else:
+                  ext = detect_package_type(source) or ".nsp"
+                  target = game_dir / f"{label}{ext}"
+                  shutil.copy2(source, target)
+
+          process_download("game")
+          process_download("update")
+          process_download("dlc")
+          PY
+
+      - name: Patch Virtual Buttons & Analog UI (Blue Chakra Style)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFilter
+
+          overlay_dirs = list(Path('.').glob('**/dm/ios/**/Assets.xcassets')) or list(Path('.').glob('**/Assets.xcassets'))
+          overlay_path = overlay_dirs[0] if overlay_dirs else Path('./dm/ios/OverlayResources')
+          overlay_path.mkdir(parents=True, exist_ok=True)
+
+          def create_blue_button(name):
+              size = 220
+              img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+              glow = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+              glow_draw = ImageDraw.Draw(glow)
+              draw = ImageDraw.Draw(img)
+
+              if name == 'joystick_thumb':
+                  glow_draw.ellipse([24, 24, 196, 196], outline=(56, 178, 255, 220), width=10)
+                  glow = glow.filter(ImageFilter.GaussianBlur(6))
+                  img = Image.alpha_composite(img, glow)
+                  draw = ImageDraw.Draw(img)
+
+                  draw.ellipse([24, 24, 196, 196], fill=(10, 32, 74, 155), outline=(92, 200, 255, 255), width=5)
+                  draw.ellipse([74, 74, 146, 146], fill=(18, 68, 150, 175), outline=(145, 222, 255, 245), width=3)
+              elif name == 'joystick_base':
+                  glow_draw.ellipse([14, 14, 206, 206], outline=(38, 145, 255, 170), width=8)
+                  glow = glow.filter(ImageFilter.GaussianBlur(7))
+                  img = Image.alpha_composite(img, glow)
+                  draw = ImageDraw.Draw(img)
+
+                  draw.ellipse([14, 14, 206, 206], fill=(8, 24, 56, 115), outline=(72, 182, 255, 220), width=4)
+              else:
+                  glow_draw.ellipse([16, 16, 204, 204], outline=(48, 170, 255, 210), width=9)
+                  glow = glow.filter(ImageFilter.GaussianBlur(6))
+                  img = Image.alpha_composite(img, glow)
+                  draw = ImageDraw.Draw(img)
+
+                  draw.ellipse([16, 16, 204, 204], fill=(10, 28, 66, 155), outline=(88, 198, 255, 255), width=5)
+                  draw.ellipse([30, 30, 190, 190], fill=(16, 54, 124, 120), outline=(135, 216, 255, 195), width=2)
+
+              img.save(overlay_path / f"{name}.png")
+
+          buttons = [
+              'btn_A', 'btn_B', 'btn_X', 'btn_Y', 'btn_A_plus',
+              'btn_ZL', 'btn_L', 'btn_SP', 'btn_R', 'btn_ZR',
+              'dpad_up', 'dpad_down', 'dpad_left', 'dpad_right',
+              'joystick_thumb', 'joystick_base'
+          ]
+          for b in buttons:
+              create_blue_button(b)
+          print(f"Updated blue chakra UI assets in {overlay_path}")
+          PY
+
+      - name: Build Unsigned IPA for iPhone 13 (Split RomFS + RAM 4GB Opt)
+        env:
+          DM_GAME: ${{ inputs.profile_id }}
+          DM_COPY_ROMFS: "NO"
+          DM_ALLOW_OTHER_METAL: "1"
+          LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          OUTPUT="$RUNNER_TEMP/NxNative.ipa"
+
+          cat <<'EOF' > "$RUNNER_TEMP/bc.env"
+          DM_PROF_TEX_BC_CPU=1
+          DM_SHOW_FPS=0
+          DM_PRESENT_SNAP=1
+          DM_METAL_HUD=0
+          EOF
+
+          if [[ "${LOW_MEMORY_MODE:-true}" == "true" ]]; then
+            cat <<'EOF' >> "$RUNNER_TEMP/bc.env"
+          DM_PRESENT_UPSCALE=1
+          DM_NVN_ENC_THREAD=0
+          DM_PSO_PREBUILD=0
+          EOF
+          fi
+
+          cp "$RUNNER_TEMP/bc.env" "$RUNNER_TEMP/env.txt"
+
+          if [[ -f "$GAME_DIR/game.nsp" ]]; then
+            mv "$GAME_DIR/game.nsp" "$GAME_DIR/Game [$DM_GAME][v0].nsp"
+          fi
+          if [[ -f "$GAME_DIR/update.nsp" ]]; then
+            UPD_ID="${DM_GAME%000}800"
+            mv "$GAME_DIR/update.nsp" "$GAME_DIR/Update [$UPD_ID][v851968].nsp"
+          fi
+
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1 || true)"
+          if [[ -z "$BUILD_SCRIPT" ]]; then
+            echo "::error::build_ipa_from_nsp.py was not found in this repository."
+            exit 1
+          fi
+
+          ROMFS_ARGS=(--romfs external)
+          if ! python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
+            ROMFS_ARGS=()
+          fi
+
+          if [[ ${#ROMFS_ARGS[@]} -gt 0 ]]; then
+            if ! python "$BUILD_SCRIPT" \
+              "$GAME_DIR" \
+              -k "$RUNNER_TEMP/nxnative/prod.keys" \
+              -o "$OUTPUT" \
+              "${ROMFS_ARGS[@]}" \
+              --env-file "$RUNNER_TEMP/bc.env" \
+              --allow-other-metal; then
+              echo "--romfs external failed; retrying with --romfs bundle..."
+              python "$BUILD_SCRIPT" \
+                "$GAME_DIR" \
+                -k "$RUNNER_TEMP/nxnative/prod.keys" \
+                -o "$OUTPUT" \
+                --romfs bundle \
+                --env-file "$RUNNER_TEMP/bc.env" \
+                --allow-other-metal
+            fi
+          else
+            python "$BUILD_SCRIPT" \
+              "$GAME_DIR" \
+              -k "$RUNNER_TEMP/nxnative/prod.keys" \
+              -o "$OUTPUT" \
+              --env-file "$RUNNER_TEMP/bc.env" \
+              --allow-other-metal
+          fi
+
+          STAGE_DIR="$RUNNER_TEMP/ipa_env_stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR/Documents"
+          cp "$RUNNER_TEMP/env.txt" "$STAGE_DIR/Documents/env.txt"
+          (cd "$STAGE_DIR" && zip -u "$OUTPUT" "Documents/env.txt")
+
+      - name: Collect RomFS External Data
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/romfs-out"
+          mkdir -p "$OUT"
+          i=0
+          while IFS= read -r f; do
+            i=$((i+1))
+            cp "$f" "$OUT/$i-$(basename "$f")"
+          done < <(
+            find "$RUNNER_TEMP/GameFiles" "$RUNNER_TEMP/nxnative" -type f \
+              \( -name 'romfs.img' -o -name 'RomFS.img' -o -name '*.pak' -o -name '*.ucas' -o -name '*.utoc' \) 2>/dev/null || true
+          )
+          ls -lh "$OUT" || true
+
+      - name: Upload Completed IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-NarutoStorm4-IPA
+          path: ${{ runner.temp }}/NxNative.ipa
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload Game RomFS/Data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-RomFS
+          path: ${{ runner.temp }}/romfs-out/
+          if-no-files-found: ignore
+          retention-days: 1
