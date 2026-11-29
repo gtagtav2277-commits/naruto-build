@@ -15,7 +15,7 @@ on:
         description: "Optional nxnative profile ID override (leave blank for automatic detection)"
         required: false
         type: string
-        default: "010008300E0F2000"
+        default: "01006CF00CF60000"
       low_memory_mode:
         description: "Enable extra memory and GPU load reduction flags for older iPhones"
         required: true
