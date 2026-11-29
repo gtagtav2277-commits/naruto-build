@@ -363,7 +363,6 @@ jobs:
           name: NxNative-NarutoStorm4-IPA
           path: ${{ runner.temp }}/NxNative.ipa
           if-no-files-found: error
-          retention-days: 1
 
       - name: Upload Game RomFS/Data
         if: always()
@@ -372,4 +371,3 @@ jobs:
           name: NxNative-RomFS
           path: ${{ runner.temp }}/romfs-out/
           if-no-files-found: ignore
-          retention-days: 1
