@@ -1,4 +1,4 @@
-name: NxNative - Naruto Storm 4 (Blue UI + Split RomFS)
+name: NxNative - Naruto Storm 4 (Clean UI + Fix Title/Black Model)
 
 on:
   workflow_dispatch:
@@ -63,7 +63,7 @@ jobs:
           brew install xcodegen zstd spirv-cross glslang unar
           python -m pip install --upgrade pip
           python -m pip install \
-            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown pillow
+            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
 
       - name: Download game files and keys
         env:
@@ -203,62 +203,6 @@ jobs:
           process_download("dlc")
           PY
 
-      - name: Patch Virtual Buttons & Analog UI (Blue Chakra Style)
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          from pathlib import Path
-          from PIL import Image, ImageDraw, ImageFilter
-
-          overlay_dirs = list(Path('.').glob('**/dm/ios/**/Assets.xcassets')) or list(Path('.').glob('**/Assets.xcassets'))
-          overlay_path = overlay_dirs[0] if overlay_dirs else Path('./dm/ios/OverlayResources')
-          overlay_path.mkdir(parents=True, exist_ok=True)
-
-          def create_blue_button(name):
-              size = 220
-              img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-              glow = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-              glow_draw = ImageDraw.Draw(glow)
-              draw = ImageDraw.Draw(img)
-
-              if name == 'joystick_thumb':
-                  glow_draw.ellipse([24, 24, 196, 196], outline=(56, 178, 255, 220), width=10)
-                  glow = glow.filter(ImageFilter.GaussianBlur(6))
-                  img = Image.alpha_composite(img, glow)
-                  draw = ImageDraw.Draw(img)
-
-                  draw.ellipse([24, 24, 196, 196], fill=(10, 32, 74, 155), outline=(92, 200, 255, 255), width=5)
-                  draw.ellipse([74, 74, 146, 146], fill=(18, 68, 150, 175), outline=(145, 222, 255, 245), width=3)
-              elif name == 'joystick_base':
-                  glow_draw.ellipse([14, 14, 206, 206], outline=(38, 145, 255, 170), width=8)
-                  glow = glow.filter(ImageFilter.GaussianBlur(7))
-                  img = Image.alpha_composite(img, glow)
-                  draw = ImageDraw.Draw(img)
-
-                  draw.ellipse([14, 14, 206, 206], fill=(8, 24, 56, 115), outline=(72, 182, 255, 220), width=4)
-              else:
-                  glow_draw.ellipse([16, 16, 204, 204], outline=(48, 170, 255, 210), width=9)
-                  glow = glow.filter(ImageFilter.GaussianBlur(6))
-                  img = Image.alpha_composite(img, glow)
-                  draw = ImageDraw.Draw(img)
-
-                  draw.ellipse([16, 16, 204, 204], fill=(10, 28, 66, 155), outline=(88, 198, 255, 255), width=5)
-                  draw.ellipse([30, 30, 190, 190], fill=(16, 54, 124, 120), outline=(135, 216, 255, 195), width=2)
-
-              img.save(overlay_path / f"{name}.png")
-
-          buttons = [
-              'btn_A', 'btn_B', 'btn_X', 'btn_Y', 'btn_A_plus',
-              'btn_ZL', 'btn_L', 'btn_SP', 'btn_R', 'btn_ZR',
-              'dpad_up', 'dpad_down', 'dpad_left', 'dpad_right',
-              'joystick_thumb', 'joystick_base'
-          ]
-          for b in buttons:
-              create_blue_button(b)
-          print(f"Updated blue chakra UI assets in {overlay_path}")
-          PY
-
       - name: Patch MTL4FXTemporalScaler compatibility in nvn_mtl.m
         shell: bash
         run: |
@@ -323,6 +267,7 @@ jobs:
           DM_SHOW_FPS=0
           DM_PRESENT_SNAP=1
           DM_METAL_HUD=0
+          DM_SHADER_CACHE=1
           EOF
 
           if [[ "${LOW_MEMORY_MODE:-true}" == "true" ]]; then
