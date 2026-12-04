@@ -1,4 +1,4 @@
-name: NxNative - Naruto Storm 4 (Clean UI + Fix Title/Black Model)
+name: NxNative - Naruto Storm 4 (iPhone 13)
 
 on:
   workflow_dispatch:
@@ -9,28 +9,33 @@ on:
         type: choice
         default: "iPhone 15 or older (BC fallback)"
         options:
-          - "iPhone 15 Pro/Pro Max or newer (standard)"
           - "iPhone 15 or older (BC fallback)"
+          - "iPhone 15 Pro/Pro Max or newer (standard)"
       profile_id:
-        description: "Optional nxnative profile ID override (leave blank for automatic detection)"
+        description: "Game title ID (16 hex characters)"
         required: false
         type: string
         default: "01006CF00CF60000"
       low_memory_mode:
-        description: "Enable extra memory and GPU load reduction flags for older iPhones"
+        description: "Lower resolution (handheld mode) and cap at 30 fps for older iPhones"
         required: true
         type: choice
         default: "true"
         options:
           - "true"
           - "false"
+      extra_env:
+        description: "Optional extra DM_ settings baked into the app, separated by semicolons (example: DM_PSO_PREBUILD=0;DM_FPS_TARGET=30)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 360
 
     steps:
@@ -45,6 +50,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: LNPANDY/NX2Apple
+
+      - name: Select the newest Xcode 27 available
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          BEST="$(ls -d /Applications/Xcode*27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$BEST" ]]; then
+            echo "Selecting $BEST"
+            sudo xcode-select -s "$BEST/Contents/Developer"
+            echo "DEVELOPER_DIR=$BEST/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            echo "No Xcode 27 found beside the default; keeping the default."
+          fi
+          xcodebuild -version
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -61,9 +81,45 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen zstd spirv-cross glslang unar
+          xcodebuild -downloadComponent MetalToolchain || true
+          xcrun metal --version || true
           python -m pip install --upgrade pip
           python -m pip install \
             lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
+
+      - name: Record build script options and tool versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1 || true)"
+          echo "build script: $BUILD_SCRIPT" | tee "$D/build_script.txt"
+          if [[ -n "$BUILD_SCRIPT" ]]; then
+            python "$BUILD_SCRIPT" --help > "$D/build_help.txt" 2>&1 || true
+            cat "$D/build_help.txt"
+          fi
+          git log -1 --format='%H %cd' > "$D/source_commit.txt" 2>&1 || true
+          { xcodebuild -version; xcrun metal --version; } > "$D/tools.txt" 2>&1 || true
+          cat "$D/tools.txt"
+
+      - name: Record GL shader tool usage
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          GL="$(find . -name gl_shaders.py -not -path './.git/*' | head -n 1)"
+          echo "gl_shaders.py: ${GL:-not found}" | tee "$D/gl_tool.txt"
+          if [[ -n "$GL" ]]; then
+            python "$GL" --help >> "$D/gl_tool.txt" 2>&1
+            sed -n '1,150p' "$GL" > "$D/gl_shaders_head.txt"
+          fi
+          grep -rIl "DM_GL_CAPTURE" . --include='*.md' --include='*.py' --include='*.m' --include='*.c' --include='*.h' 2>/dev/null | head -n 40 > "$D/gl_capture_refs.txt"
+          grep -rIh "DM_GL_CAPTURE" . --include='*.md' 2>/dev/null | head -n 60 > "$D/gl_capture_docs.txt"
+          grep -rIn "gl_shaders" scripts dm/games 2>/dev/null | head -n 60 > "$D/gl_shaders_callers.txt"
+          ls -la "$D"
+          exit 0
 
       - name: Download game files and keys
         env:
@@ -136,7 +192,7 @@ jobs:
 
           chmod 600 "$WORK/prod.keys"
 
-      - name: Extract archives and prepare Game Packages
+      - name: Extract archives and prepare Game Packages (move, not copy)
         shell: bash
         run: |
           set -euo pipefail
@@ -175,7 +231,7 @@ jobs:
               target = game_dir / source.name
               if target.exists():
                   return
-              shutil.copy2(source, target)
+              shutil.move(str(source), str(target))
               print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
 
           def process_download(label):
@@ -190,72 +246,30 @@ jobs:
                   extract_dir = work / f"extracted-{label}"
                   extract_dir.mkdir(parents=True, exist_ok=True)
                   subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+                  source.unlink()
                   for p in sorted(extract_dir.rglob("*")):
                       if p.is_file() and p.suffix.lower() in package_extensions:
                           add_package(p, label)
               else:
                   ext = detect_package_type(source) or ".nsp"
                   target = game_dir / f"{label}{ext}"
-                  shutil.copy2(source, target)
+                  shutil.move(str(source), str(target))
+                  print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
 
           process_download("game")
           process_download("update")
           process_download("dlc")
           PY
 
-      - name: Patch MTL4FXTemporalScaler compatibility in nvn_mtl.m
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import re
-          from pathlib import Path
+          df -h "$RUNNER_TEMP" || true
+          ls -la "$GAME_DIR"
 
-          for path in Path('.').rglob('nvn_mtl.m'):
-              text = path.read_text(encoding='utf-8', errors='replace')
-              orig = text
-
-              text = re.sub(
-                  r'\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*sc\.reactiveMaskTextureUsage\s*;',
-                  r'\1 = 0;',
-                  text,
-              )
-              text = re.sub(
-                  r'\bsc\.reactiveMaskTextureUsage\b',
-                  '0',
-                  text,
-              )
-
-              props = [
-                  'colorContentOffsetX',
-                  'colorContentOffsetY',
-                  'depthContentOffsetX',
-                  'depthContentOffsetY',
-                  'motionContentOffsetX',
-                  'motionContentOffsetY',
-                  'reactiveMaskContentOffsetX',
-                  'reactiveMaskContentOffsetY',
-                  'outputOffsetX',
-                  'outputOffsetY',
-              ]
-              for prop in props:
-                  text = re.sub(
-                      rf'\bsc\.{prop}\s*=\s*([^;]+);',
-                      r'(void)(\1);',
-                      text,
-                  )
-
-              if text != orig:
-                  path.write_text(text, encoding='utf-8')
-                  print(f"Patched MTL4FXTemporalScaler properties in {path}")
-          PY
-
-      - name: Build Unsigned IPA for iPhone 13 (Split RomFS + RAM 4GB Opt)
+      - name: Build unsigned IPA for iPhone 13 (separate RomFS)
         env:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
-          DM_ALLOW_OTHER_METAL: "1"
           LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
+          EXTRA_ENV: ${{ inputs.extra_env }}
         shell: bash
         run: |
           set -euo pipefail
@@ -264,21 +278,25 @@ jobs:
 
           cat <<'EOF' > "$RUNNER_TEMP/bc.env"
           DM_PROF_TEX_BC_CPU=1
-          DM_SHOW_FPS=0
-          DM_PRESENT_SNAP=1
-          DM_METAL_HUD=0
-          DM_SHADER_CACHE=1
+          DM_SHOW_FPS=1
           EOF
 
           if [[ "${LOW_MEMORY_MODE:-true}" == "true" ]]; then
             cat <<'EOF' >> "$RUNNER_TEMP/bc.env"
-          DM_PRESENT_UPSCALE=1
-          DM_NVN_ENC_THREAD=0
-          DM_PSO_PREBUILD=0
+          DM_OPMODE=0
+          DM_PRESENT_UPSCALE=off
+          DM_FPS_TARGET=30
           EOF
           fi
 
-          cp "$RUNNER_TEMP/bc.env" "$RUNNER_TEMP/env.txt"
+          if [[ -n "${EXTRA_ENV:-}" ]]; then
+            echo "$EXTRA_ENV" | tr ';' '\n' \
+              | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' >> "$RUNNER_TEMP/bc.env" || true
+          fi
+
+          echo "--- env baked into the app ---"
+          cat "$RUNNER_TEMP/bc.env"
 
           if [[ -f "$GAME_DIR/game.nsp" ]]; then
             mv "$GAME_DIR/game.nsp" "$GAME_DIR/Game [$DM_GAME][v0].nsp"
@@ -294,44 +312,38 @@ jobs:
             exit 1
           fi
 
-          ROMFS_ARGS=(--romfs separate)
-          if ! python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
-            ROMFS_ARGS=()
+          ROMFS_ARGS=()
+          if python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
+            ROMFS_ARGS=(--romfs separate)
           fi
 
-          if [[ ${#ROMFS_ARGS[@]} -gt 0 ]]; then
-            if ! python "$BUILD_SCRIPT" \
-              "$GAME_DIR" \
-              -k "$RUNNER_TEMP/nxnative/prod.keys" \
-              -o "$OUTPUT" \
-              "${ROMFS_ARGS[@]}" \
-              --env-file "$RUNNER_TEMP/bc.env" \
-              --allow-other-metal; then
-              echo "--romfs separate failed; retrying with --romfs bundle..."
-              python "$BUILD_SCRIPT" \
-                "$GAME_DIR" \
-                -k "$RUNNER_TEMP/nxnative/prod.keys" \
-                -o "$OUTPUT" \
-                --romfs bundle \
-                --env-file "$RUNNER_TEMP/bc.env" \
-                --allow-other-metal
-            fi
-          else
-            python "$BUILD_SCRIPT" \
-              "$GAME_DIR" \
-              -k "$RUNNER_TEMP/nxnative/prod.keys" \
-              -o "$OUTPUT" \
-              --env-file "$RUNNER_TEMP/bc.env" \
-              --allow-other-metal
-          fi
+          python "$BUILD_SCRIPT" \
+            "$GAME_DIR" \
+            -k "$RUNNER_TEMP/nxnative/prod.keys" \
+            -o "$OUTPUT" \
+            "${ROMFS_ARGS[@]}" \
+            --env-file "$RUNNER_TEMP/bc.env"
 
-          STAGE_DIR="$RUNNER_TEMP/ipa_env_stage"
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR/Documents"
-          cp "$RUNNER_TEMP/env.txt" "$STAGE_DIR/Documents/env.txt"
-          (cd "$STAGE_DIR" && zip -u "$OUTPUT" "Documents/env.txt")
+          ls -lh "$OUTPUT"
 
-      - name: Collect RomFS External Data
+      - name: Collect shader diagnostics
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          cp "$RUNNER_TEMP/bc.env" "$D/env_baked.txt" 2>/dev/null
+          df -h "$RUNNER_TEMP" > "$D/disk.txt" 2>&1
+          find "$RUNNER_TEMP/GameFiles" \
+            \( -path '*gl_capture*' -o -name 'gl_shaders*' -o -name 'shader_manifest*' -o -name '*.mvgl' \) \
+            -type f -exec ls -l {} + 2>/dev/null | head -n 400 > "$D/shader_files.txt"
+          find "$RUNNER_TEMP/GameFiles" -maxdepth 3 -name 'game.tsv' \
+            -exec cp {} "$D/game_profile.tsv" \; 2>/dev/null
+          ls -la "$D"
+          exit 0
+
+      - name: Move RomFS out of the work folder (no copy)
         if: always()
         shell: bash
         run: |
@@ -341,12 +353,13 @@ jobs:
           i=0
           while IFS= read -r f; do
             i=$((i+1))
-            cp "$f" "$OUT/$i-$(basename "$f")"
+            mv "$f" "$OUT/$i-$(basename "$f")"
           done < <(
-            find "$RUNNER_TEMP/GameFiles" "$RUNNER_TEMP/nxnative" -type f \
-              \( -name 'romfs.img' -o -name 'RomFS.img' -o -name '*.pak' -o -name '*.ucas' -o -name '*.utoc' \) 2>/dev/null || true
+            find "$RUNNER_TEMP/GameFiles" -type f \
+              \( -name 'romfs.img' -o -name 'RomFS.img' \) 2>/dev/null || true
           )
           ls -lh "$OUT" || true
+          df -h "$RUNNER_TEMP" || true
 
       - name: Upload Completed IPA
         if: success()
@@ -355,6 +368,7 @@ jobs:
           name: NxNative-NarutoStorm4-IPA
           path: ${{ runner.temp }}/NxNative.ipa
           if-no-files-found: error
+          retention-days: 5
 
       - name: Upload Game RomFS/Data
         if: always()
@@ -363,3 +377,35 @@ jobs:
           name: NxNative-RomFS
           path: ${{ runner.temp }}/romfs-out/
           if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-Diagnostics
+          path: ${{ runner.temp }}/diag/
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload build logs, survey and game profile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NxNative-Build-Logs
+          path: |
+            ${{ runner.temp }}/GameFiles/*_build/logs/
+            ${{ runner.temp }}/GameFiles/*_build/profile/
+            ${{ runner.temp }}/GameFiles/*_survey/survey.md
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
+        run: |
+          rm -rf \
+            "$RUNNER_TEMP/nxnative" \
+            "$RUNNER_TEMP/GameFiles" \
+            "$RUNNER_TEMP/romfs-out"
