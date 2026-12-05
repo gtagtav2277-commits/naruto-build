@@ -24,6 +24,11 @@ on:
         options:
           - "true"
           - "false"
+      diagnostics_only:
+        description: "Only collect tool diagnostics (no game download, no IPA build)"
+        required: true
+        type: boolean
+        default: false
       extra_env:
         description: "Optional extra DM_ settings baked into the app, separated by semicolons (example: DM_PSO_PREBUILD=0;DM_FPS_TARGET=30)"
         required: false
@@ -122,6 +127,7 @@ jobs:
           exit 0
 
       - name: Download game files and keys
+        if: ${{ !inputs.diagnostics_only }}
         env:
           GAME_URL: ${{ secrets.Game_URL }}
           UPDATE_URL: ${{ secrets.Update_URL }}
@@ -193,6 +199,7 @@ jobs:
           chmod 600 "$WORK/prod.keys"
 
       - name: Extract archives and prepare Game Packages (move, not copy)
+        if: ${{ !inputs.diagnostics_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -265,6 +272,7 @@ jobs:
           ls -la "$GAME_DIR"
 
       - name: Build unsigned IPA for iPhone 13 (separate RomFS)
+        if: ${{ !inputs.diagnostics_only }}
         env:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
