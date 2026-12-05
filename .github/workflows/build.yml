@@ -317,12 +317,32 @@ jobs:
             ROMFS_ARGS=(--romfs separate)
           fi
 
+          # First try without --allow-other-metal; retry with it only when the
+          # Metal compiler check is what stopped the build.
+          set +e
           python "$BUILD_SCRIPT" \
             "$GAME_DIR" \
             -k "$RUNNER_TEMP/nxnative/prod.keys" \
             -o "$OUTPUT" \
             "${ROMFS_ARGS[@]}" \
-            --env-file "$RUNNER_TEMP/bc.env"
+            --env-file "$RUNNER_TEMP/bc.env" 2>&1 | tee "$RUNNER_TEMP/build_try1.log"
+          RC=${PIPESTATUS[0]}
+          set -e
+
+          if [[ "$RC" -ne 0 ]]; then
+            if grep -q "Metal compiler is not the one the shaders were tested with" "$RUNNER_TEMP/build_try1.log"; then
+              echo "Retrying with --allow-other-metal (the lock file records no tested compiler)."
+              python "$BUILD_SCRIPT" \
+                "$GAME_DIR" \
+                -k "$RUNNER_TEMP/nxnative/prod.keys" \
+                -o "$OUTPUT" \
+                "${ROMFS_ARGS[@]}" \
+                --env-file "$RUNNER_TEMP/bc.env" \
+                --allow-other-metal
+            else
+              exit "$RC"
+            fi
+          fi
 
           ls -lh "$OUTPUT"
 
