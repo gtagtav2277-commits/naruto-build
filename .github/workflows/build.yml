@@ -31,7 +31,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -363,63 +363,45 @@ jobs:
           ls -la "$D"
           exit 0
 
-      - name: Move RomFS out of the work folder (no copy)
+      - name: Publish results to a private release (no artifact quota)
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          set -euo pipefail
-          OUT="$RUNNER_TEMP/romfs-out"
+          set +e
+          shopt -s nullglob
+          OUT="$RUNNER_TEMP/release-files"
           mkdir -p "$OUT"
-          i=0
-          while IFS= read -r f; do
-            i=$((i+1))
-            mv "$f" "$OUT/$i-$(basename "$f")"
-          done < <(
-            find "$RUNNER_TEMP/GameFiles" -type f \
-              \( -name 'romfs.img' -o -name 'RomFS.img' \) 2>/dev/null || true
-          )
-          ls -lh "$OUT" || true
-          df -h "$RUNNER_TEMP" || true
 
-      - name: Upload Completed IPA
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-NarutoStorm4-IPA
-          path: ${{ runner.temp }}/NxNative.ipa
-          if-no-files-found: error
-          retention-days: 5
+          if [[ -s "$RUNNER_TEMP/NxNative.ipa" ]]; then
+            cp "$RUNNER_TEMP/NxNative.ipa" "$OUT/NxNative.ipa"
+          fi
 
-      - name: Upload Game RomFS/Data
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-RomFS
-          path: ${{ runner.temp }}/romfs-out/
-          if-no-files-found: ignore
-          retention-days: 3
-          compression-level: 0
+          if [[ -d "$RUNNER_TEMP/diag" ]]; then
+            (cd "$RUNNER_TEMP" && zip -qr "$OUT/NxNative-Diagnostics.zip" diag)
+          fi
 
-      - name: Upload diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-Diagnostics
-          path: ${{ runner.temp }}/diag/
-          if-no-files-found: ignore
-          retention-days: 5
+          cd "$RUNNER_TEMP"
+          LOG_ITEMS=()
+          for p in GameFiles/*_build/logs GameFiles/*_build/profile GameFiles/*_survey/survey.md; do
+            LOG_ITEMS+=("$p")
+          done
+          if [[ ${#LOG_ITEMS[@]} -gt 0 ]]; then
+            zip -qr "$OUT/NxNative-Build-Logs.zip" "${LOG_ITEMS[@]}"
+          fi
 
-      - name: Upload build logs, survey and game profile
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NxNative-Build-Logs
-          path: |
-            ${{ runner.temp }}/GameFiles/*_build/logs/
-            ${{ runner.temp }}/GameFiles/*_build/profile/
-            ${{ runner.temp }}/GameFiles/*_survey/survey.md
-          if-no-files-found: ignore
-          retention-days: 5
+          ls -lh "$OUT"
+          if [[ -n "$(ls -A "$OUT")" ]]; then
+            TAG="build-${GITHUB_RUN_NUMBER}"
+            gh release create "$TAG" "$OUT"/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Build ${GITHUB_RUN_NUMBER}" \
+              --notes "Private build output (IPA, diagnostics, logs)"
+          else
+            echo "Nothing to publish."
+          fi
+          exit 0
 
       - name: Clean up downloaded files and keys
         if: always()
@@ -428,4 +410,4 @@ jobs:
           rm -rf \
             "$RUNNER_TEMP/nxnative" \
             "$RUNNER_TEMP/GameFiles" \
-            "$RUNNER_TEMP/romfs-out"
+            "$RUNNER_TEMP/release-files"
