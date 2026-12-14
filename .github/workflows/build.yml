@@ -49,6 +49,11 @@ on:
         required: true
         type: boolean
         default: false
+      apply_thai:
+        description: "Thai translation (experimental): check and merge translation/th_*.tsv from this repo; the report goes in the diagnostics"
+        required: true
+        type: boolean
+        default: false
       diagnostics_only:
         description: "Only collect tool diagnostics (no game download, no IPA build)"
         required: true
@@ -138,6 +143,11 @@ jobs:
           cat "$D/tools.txt"
           ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
           cat "$D/own_repo_listing.txt"
+          # the Thai translation tools (if committed in translation/): record their options for the next step of the project
+          if [[ -f own_repo/translation/msgtool.py ]]; then
+            python own_repo/translation/msgtool.py --help > "$D/msgtool_help.txt" 2>&1 || true
+          fi
+          ls -la own_repo/translation > "$D/translation_listing.txt" 2>&1 || true
 
       - name: Collect touch-control source files (for button theming)
         shell: bash
@@ -325,6 +335,7 @@ jobs:
           PATCH_GL: ${{ inputs.patch_gl_bc }}
           NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
           EXPORT_TF: ${{ inputs.export_text_fonts }}
+          APPLY_THAI: ${{ inputs.apply_thai }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
         run: |
@@ -789,6 +800,34 @@ jobs:
                 echo "RomFS.img not found for the CPK export" >> "$D/gl_capture_result.txt"
               fi
             fi
+          fi
+
+          # Thai translation (experimental). Never stops the build: every command runs in a subshell with set +e.
+          # Step 1 (here): check and merge translation/th_*.tsv against eng_text.tsv, report in diag/thai_check.txt.
+          # Step 2 (TODO): export eng_text.tsv from the game with msgtool.py, and write the merged text and a Thai font back into the game.
+          if [[ "${APPLY_THAI:-false}" == "true" ]]; then
+            (
+              set +e
+              TT="$WORKSPACE/own_repo/translation"
+              REPORT="$D/thai_check.txt"
+              : > "$REPORT"
+              if [[ ! -f "$TT/thai_tools.py" ]]; then
+                echo "translation/thai_tools.py is not in the repo: nothing to do" >> "$REPORT"
+                exit 0
+              fi
+              ls -la "$TT" >> "$REPORT" 2>&1
+              ENG="$RUNNER_TEMP/eng_text.tsv"
+              # TODO: create "$ENG" from the game with msgtool.py (the export command goes here once it is known)
+              # python "$TT/msgtool.py" export <messageInfo.bin.xfbin> "$ENG"
+              if [[ -s "$ENG" ]]; then
+                python "$TT/thai_tools.py" check "$ENG" "$TT"/th_*.tsv >> "$REPORT" 2>&1
+                python "$TT/thai_tools.py" merge "$ENG" "$D/th_full.tsv" "$TT"/th_*.tsv >> "$REPORT" 2>&1
+              else
+                echo "eng_text.tsv was not created yet (the msgtool.py export step is still a TODO)" >> "$REPORT"
+              fi
+              cat "$REPORT"
+            )
+            echo "Thai translation: see diag/thai_check.txt (the IPA is not translated yet)" >> "$D/gl_capture_result.txt"
           fi
 
           # Collect the GLSL files captured on the iPhone (zip in the repo root,
