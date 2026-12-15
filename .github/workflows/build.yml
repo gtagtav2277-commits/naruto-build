@@ -691,6 +691,16 @@ jobs:
                   zf.writestr('raw' + ARCH[0], raw); total += len(raw); say('raw patch cpk bytes:', len(raw))
               except Exception:
                   say('raw patch cpk failed'); say(traceback.format_exc())
+              # the game's UI fonts are loose Scaleform .gfx files in RomFS (not inside a CPK): dump them whole
+              LOOSE = ['/data/ui/flash/OTHER/fonts_family/%s/font.gfx' % l for l in ('eng', 'arae', 'user_font', 'rus', 'pol')]
+              LOOSE += ['/data/ui/flash/OTHER/checkfont/eng/checkfont.gfx', '/data/ui/flash/OTHER/net_font/net_font.gfx',
+                        '/data/ui/flash/OTHER/xcmn/xcmn_font.gfx', '/data/ui/flash/OTHER/xcmn/xcmn_font_endroll_arae.gfx']
+              for lp in LOOSE:
+                  try:
+                      raw = romfs.Path(img + lp).read_bytes()
+                      zf.writestr('loose' + lp, raw); total += len(raw); say('loose file ok:', lp, len(raw))
+                  except Exception:
+                      say('loose file failed:', lp); say(traceback.format_exc())
               for a in ARCH:
                   p = img + a
                   try:
