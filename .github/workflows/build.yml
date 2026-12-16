@@ -50,7 +50,7 @@ on:
         type: boolean
         default: false
       apply_thai:
-        description: "Thai translation (experimental): check and merge translation/th_*.tsv from this repo; the report goes in the diagnostics"
+        description: "Thai translation (experimental): Thai font into the game (overlay) + check and merge translation/th_*.tsv from this repo; the report goes in the diagnostics"
         required: true
         type: boolean
         default: false
@@ -125,7 +125,7 @@ jobs:
           xcrun metal --version || true
           python -m pip install --upgrade pip
           python -m pip install \
-            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
+            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown pillow
 
       - name: Record build script options and tool versions
         shell: bash
@@ -764,6 +764,9 @@ jobs:
             ROMFS_ARGS=(--romfs separate)
           fi
 
+          # Extra packer options (the Thai font overlay is put here before run 2); empty until then
+          PACK_EXTRA=()
+
           # One packer run. Without --allow-other-metal first; retry with it only
           # when the Metal compiler check is what stopped the run.
           run_packer() {
@@ -774,6 +777,7 @@ jobs:
               -k "$KEYS" \
               -o "$out" \
               "${ROMFS_ARGS[@]}" \
+              ${PACK_EXTRA[@]+"${PACK_EXTRA[@]}"} \
               --env-file "$ENVF" 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
             rc=${PIPESTATUS[0]}
             if [[ "$rc" -ne 0 ]] && grep -q "Metal compiler is not the one the shaders were tested with" "$RUNNER_TEMP/packer_try.log"; then
@@ -783,6 +787,7 @@ jobs:
                 -k "$KEYS" \
                 -o "$out" \
                 "${ROMFS_ARGS[@]}" \
+                ${PACK_EXTRA[@]+"${PACK_EXTRA[@]}"} \
                 --env-file "$ENVF" \
                 --allow-other-metal 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
               rc=${PIPESTATUS[0]}
@@ -814,7 +819,7 @@ jobs:
 
           # Thai translation (experimental). Never stops the build: every command runs in a subshell with set +e.
           # Step 1 (here): check and merge translation/th_*.tsv against eng_text.tsv, report in diag/thai_check.txt.
-          # Step 2 (TODO): export eng_text.tsv from the game with msgtool.py, and write the merged text and a Thai font back into the game.
+          # Step 2 (TODO): export eng_text.tsv from the game with msgtool.py, and write the merged text back into the game.
           if [[ "${APPLY_THAI:-false}" == "true" ]]; then
             (
               set +e
@@ -837,7 +842,47 @@ jobs:
               fi
               cat "$REPORT"
             )
-            echo "Thai translation: see diag/thai_check.txt (the IPA is not translated yet)" >> "$D/gl_capture_result.txt"
+            echo "Thai translation: see diag/thai_check.txt (the IPA text is not translated yet)" >> "$D/gl_capture_result.txt"
+          fi
+
+          # Thai font overlay: eng font.gfx from RomFS -> add Thai glyphs -> overlay root -> run 2/3 get --romfs-overlay
+          if [[ "${APPLY_THAI:-false}" == "true" ]]; then
+            TT="$WORKSPACE/own_repo/translation"
+            TTF="$(ls "$TT"/Sarabun*.ttf 2>/dev/null | head -n 1)"
+            OVERLAY="$RUNNER_TEMP/rom_overlay"
+            FONT_REL="data/ui/flash/OTHER/fonts_family/eng/font.gfx"
+            IMG="$(find "$EXT" -maxdepth 2 -name RomFS.img 2>/dev/null | head -n 1)"
+            THAI_FONT_OK=0
+            set +e
+            if [[ -f "$TT/thai_font.py" && -n "$TTF" && -n "$IMG" ]]; then
+              rm -rf "$OVERLAY"; mkdir -p "$OVERLAY/$(dirname "$FONT_REL")"
+              python - "$IMG" "$FONT_REL" "$RUNNER_TEMP/font_eng_orig.gfx" > "$D/thai_font_extract.txt" 2>&1 <<'PYX'
+          import os, sys
+          sys.path[:0] = [os.path.join(os.getcwd(), 'dm/tools'), os.path.join(os.getcwd(), 'dm/gfx/tools')]
+          import romfs
+          img, rel, out = sys.argv[1:4]
+          data = romfs.Path(img + '/' + rel).read_bytes()
+          open(out, 'wb').write(data)
+          print('extracted', rel, len(data), 'bytes')
+          PYX
+              if [[ -s "$RUNNER_TEMP/font_eng_orig.gfx" ]] \
+                 && python "$TT/thai_font.py" roundtrip --gfx "$RUNNER_TEMP/font_eng_orig.gfx" > "$D/thai_font_roundtrip.txt" 2>&1 \
+                 && grep -q "whole file identical: True" "$D/thai_font_roundtrip.txt" \
+                 && python "$TT/thai_font.py" inject --gfx "$RUNNER_TEMP/font_eng_orig.gfx" --ttf "$TTF" \
+                      --out "$OVERLAY/$FONT_REL" > "$D/thai_font_inject.txt" 2>&1 \
+                 && python "$TT/thai_font.py" info --gfx "$OVERLAY/$FONT_REL" >> "$D/thai_font_inject.txt" 2>&1; then
+                THAI_FONT_OK=1
+                python "$TT/thai_font.py" preview --gfx "$OVERLAY/$FONT_REL" \
+                  --text "สวัสดีครับ ป้า ฝ๊ ฟ่ ปี่ น้ำ ผู้ชาย" --out "$D/thai_preview.png" --px 64 >> "$D/thai_font_inject.txt" 2>&1
+              fi
+            fi
+            set -e
+            if [[ "$THAI_FONT_OK" -eq 1 ]]; then
+              PACK_EXTRA=(--romfs-overlay "$OVERLAY")
+              echo "Thai font overlay: ready (run 2/3 use it)" >> "$D/gl_capture_result.txt"
+            else
+              echo "Thai font overlay: NOT made (see thai_font_*.txt; translation/ files and a Sarabun*.ttf needed)" >> "$D/gl_capture_result.txt"
+            fi
           fi
 
           # Collect the GLSL files captured on the iPhone (zip in the repo root,
@@ -1049,4 +1094,5 @@ jobs:
             "$RUNNER_TEMP/GameFiles" \
             "$RUNNER_TEMP/gl_cap_in" \
             "$RUNNER_TEMP/glpatch" \
+            "$RUNNER_TEMP/rom_overlay" \
             "$RUNNER_TEMP/release-files"
