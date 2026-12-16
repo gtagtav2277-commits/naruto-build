@@ -54,6 +54,11 @@ on:
         required: true
         type: boolean
         default: false
+      thai_probe:
+        description: "Thai TEST (needs apply_thai): put the Thai word ทดสอบ in front of EVERY text row. Not a translation: only shows whether the game reads the new text file"
+        required: true
+        type: boolean
+        default: false
       diagnostics_only:
         description: "Only collect tool diagnostics (no game download, no IPA build)"
         required: true
@@ -336,6 +341,7 @@ jobs:
           NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
           EXPORT_TF: ${{ inputs.export_text_fonts }}
           APPLY_THAI: ${{ inputs.apply_thai }}
+          THAI_PROBE: ${{ inputs.thai_probe }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
         run: |
@@ -723,6 +729,18 @@ jobs:
           zf.close()
           CPK_EXPORT_EOF
 
+          cat > "$GLPATCH/thai_probe.py" <<'PROBE_PY_EOF'
+          import sys
+          sys.path.insert(0, sys.argv[3])
+          import thai_tools
+          n = 0
+          with open(sys.argv[2], 'w', encoding='utf-8', newline='\n') as f:
+              for k, crc, t in thai_tools.load_eng(sys.argv[1]):
+                  if thai_tools.translatable(t):
+                      f.write(f'{k}\tทดสอบ {t}\n'); n += 1
+          print('probe rows:', n)
+          PROBE_PY_EOF
+
           cat <<'EOF' > "$ENVF"
           DM_PROF_TEX_BC_CPU=1
           DM_SHOW_FPS=1
@@ -881,8 +899,9 @@ jobs:
           PYX2
               if [[ -s "$TW/eng.xfbin" && -s "$TW/patch_orig.cpk" ]] \
                  && python "$TT/msgtool.py" export "$TW/eng.xfbin" "$TW/eng_text.tsv" >> "$REPORT" 2>&1 \
-                 && python "$TT/thai_tools.py" check "$TW/eng_text.tsv" "$TT"/th_*.tsv >> "$REPORT" 2>&1 \
-                 && python "$TT/thai_tools.py" merge "$TW/eng_text.tsv" "$TW/th_full.tsv" "$TT"/th_*.tsv >> "$REPORT" 2>&1 \
+                 && { [[ "${THAI_PROBE:-false}" != "true" ]] || python "$GLPATCH/thai_probe.py" "$TW/eng_text.tsv" "$TW/th_probe.tsv" "$TT" >> "$REPORT" 2>&1; } \
+                 && python "$TT/thai_tools.py" check "$TW/eng_text.tsv" "$TT"/th_*.tsv $([[ "${THAI_PROBE:-false}" == "true" ]] && echo "$TW/th_probe.tsv") >> "$REPORT" 2>&1 \
+                 && python "$TT/thai_tools.py" merge "$TW/eng_text.tsv" "$TW/th_full.tsv" "$TT"/th_*.tsv $([[ "${THAI_PROBE:-false}" == "true" ]] && echo "$TW/th_probe.tsv") >> "$REPORT" 2>&1 \
                  && python "$TT/thai_shape.py" "$TW/th_full.tsv" "$TW/th_shaped.tsv" >> "$REPORT" 2>&1 \
                  && python "$TT/msgtool.py" import "$TW/eng.xfbin" "$TW/th_shaped.tsv" "$TW/th.xfbin" >> "$REPORT" 2>&1 \
                  && python "$TT/cpk_build.py" "$TW/patch_orig.cpk" "$TW/launch_th.cpk" "$MSG_REL" "$TW/th.xfbin" >> "$REPORT" 2>&1; then
