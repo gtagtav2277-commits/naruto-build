@@ -1,0 +1,135 @@
+# ชุดที่ 7: เอฟเฟกต์ราเม็ง/ขนม / คู่มือการกดปุ่ม (14800-15009) สร้างด้วยสคริปต์จากพจนานุกรมวลี + แปลมือ
+14800	<color red>ความเร็วฟื้นฟูเกจเปลี่ยนตัวเพิ่มขึ้น <string /></color>
+14801	<color red>พลังทำลายการป้องกันเพิ่มขึ้น <string /></color>
+14802	<color red>การฟื้นฟูพลังชีวิต <string /></color>
+14803	(เล็ก)
+14804	(กลาง)
+14805	(ใหญ่)
+14806	มีเอฟเฟกต์เพิ่มค่าสถานะอยู่แล้ว ต้องการเขียนทับเอฟเฟกต์หรือไม่?
+14807	อร่อยไม่เปลี่ยนแปลง!
+14808	ราเม็งวันนี้อร่อยเป็นพิเศษ!
+14809	ราเม็งวันนี้อร่อยสุด ๆ!
+14810	ราเม็งพิเศษ
+14811	ราเม็งลับ
+14812	ราเม็งชนิดใหม่ที่เทอุจิคิดค้น กินแล้วจะได้พลังโจมตี พลังป้องกัน และความเร็วเคลื่อนที่เพิ่มเล็กน้อย พร้อม<color red>ค่าเพิ่มหายาก</color>ของค่าสถานะอื่น
+14813	น้ำซุปข้นจากสูตรลับของอิจิรากุเต็มไปด้วยพลัง กินราเม็งนี้แล้วจะได้พลังโจมตี พลังป้องกัน และความเร็วเคลื่อนที่เพิ่ม พร้อม<color red>ค่าเพิ่มหายาก</color>ของค่าสถานะอื่น
+14814	เทอุจิทุ่มทั้งฝีมือและเทคนิคสร้างราเม็งนี้ กินแล้วจะได้พลังโจมตี พลังป้องกัน และความเร็วเคลื่อนที่เพิ่มมาก พร้อม<color red>ค่าเพิ่มหายาก</color>ของค่าสถานะอื่น
+14815	อร่อยกว่าปกติอีก!
+14816	ราเม็งวันนี้อร่อยเป็นพิเศษ!
+14817	ค่าเพิ่มแน่นอน
+14818	ค่าเพิ่มหายาก
+14819	แลกสมบัตินินจา
+14820	อร่อย!
+14821	อร่อยสุด ๆ!
+14822	วันนี้อร่อยเป็นพิเศษ!
+14823	ผลของราเม็งหมดลงแล้ว...
+14824	ตรวจสอบเอฟเฟกต์
+14825	เอฟเฟกต์ที่ทำงานอยู่
+14826	*<color red>ตัวอักษรสีแดง</color>คือ<color red>ค่าเพิ่มโบนัส</color>ที่เกิดขึ้นได้ยาก
+14827	*<color red>ตัวอักษรสีแดง</color>คือ<color red>ค่าเพิ่มโบนัส</color>
+14828	คุณแลกไอเท็มได้ที่นี่
+14829	ชุดอามากุริอามะ
+14830	อามากุริอามะพิเศษ
+14831	อามากุริอามะดีลักซ์
+14832	ชุดชาธรรมดากับขนมโมจิ กินแล้วจะได้พลังโจมตี พลังป้องกัน และความเร็วเคลื่อนที่เพิ่มเล็กน้อย และบางครั้งได้<color red>ค่าเพิ่มโบนัส</color>ของค่าสถานะอื่น
+14833	ขนมยอดนิยมที่หวานล้ำลึก กินแล้วจะได้พลังโจมตี พลังป้องกัน และความเร็วเคลื่อนที่เพิ่ม และบางครั้งได้<color red>ค่าเพิ่มโบนัส</color>ของค่าสถานะอื่น
+14834	ขนมชั้นเลิศที่สืบทอดมาตั้งแต่แรกเริ่ม กินแล้วจะได้พลังโจมตี พลังป้องกัน และความเร็วเคลื่อนที่เพิ่มมาก และบางครั้งได้<color red>ค่าเพิ่มโบนัส</color>ของค่าสถานะอื่น
+14835	ผลของขนมอามากุริอามะหมดลงแล้ว...
+14837	<icon stick_l /> ขณะล้ม
+14839	ทันทีที่การโจมตีโดน กด <icon btn_kawarimi />
+14841	<color red>* ตัวละครบางตัว กดซ้ำ ๆ เพื่อทำคอมโบ</color>
+14842	<color red>ป้องกัน</color> + <icon btn_attack />
+14843	โจมตีต่อเนื่องใส่ศัตรูที่<color red>ป้องกันอยู่</color>
+14846	ขณะ<color red>กระโดด</color> เอียง <icon stick_l /> แล้วกด <icon btn_jump />
+14847	<color red>* กดค้าง <icon btn_jump /> เพื่อใช้ต่อเนื่อง</color>\n<color red>* ทำได้แม้ขณะ</color> <color red>ป้องกันอยู่</color> <color red>และเอียง <icon stick_l /></color>
+14848	กดรัว <icon btn_jump /><icon btn_jump />
+14849	กดค้าง <icon btn_jump /> ขณะถูกโต้กลับ
+14850	กดค้าง <icon btn_chakra />
+14852	<color red>โหลดจักระ</color> + <icon btn_shuriken />
+14853	<color red>โหลดจักระ</color> + <icon btn_jump />
+14854	ระหว่างคอมโบ <color red>โหลดจักระ</color> + <icon btn_jump />
+14855	<color red>โหลดจักระ</color> แล้ว <icon btn_jump /> + <icon stick_l /> ออกห่างจากคู่ต่อสู้
+14856	<color red>โหลดจักระ</color> + <icon btn_attack />
+14857	<color red>* ตัวละครบางตัวทำได้กลางอากาศ</color>
+14859	<color red>โหลดจักระท่าลับ</color> + <icon btn_attack />
+14860	เมื่อพลังชีวิตลดต่ำพอ เติมจักระแล้วกดค้าง <icon btn_chakra />
+14862	<color red>* ไอเท็มที่ใช้ขึ้นกับทิศทางที่กด</color>
+14863	<icon btn_supportl /> หรือ <icon btn_supportr />
+14864	ซัพพอร์ตช่วยต่อ<color red>คอมโบ</color>ประชิดบนพื้นของคุณด้วย<color red>คอมโบ</color>ของตัวเอง
+14865	ซัพพอร์ตจะโต้กลับคู่ต่อสู้ที่ถูกซัดกระเด็นไปทั่วฉาก
+14866	ขวางคู่ต่อสู้ที่ใช้<color red>ดาชนินจา</color>หรือ<color red>ดาชจักระ</color>
+14867	ซัพพอร์ตป้องกันการโจมตีของศัตรูขณะคุณ<color red>ชาร์จจักระ</color>
+14868	ซัพพอร์ตเสริม<color red>ชูริเคนจักระ</color>ของคุณด้วย<color red>ชูริเคนจักระ</color>ของตัวเอง
+14869	ซัพพอร์ตรับ<color red>ท่าลับ</color>ของศัตรูแทนคุณ
+14870	เพิ่มขึ้นเมื่อ<color red>ซัพพอร์ต</color>เข้าร่วมการต่อสู้หรือเมื่อการโจมตีของ<color red>ซัพพอร์ต</color>โดน
+14871	เมื่อ<color red>เกจสตอร์ม</color>เต็ม กด <icon btn_chakra /><icon btn_chakra /><icon btn_chakra />
+14872	<color red>โหลดจักระท่าลับต่อเนื่อง</color> + <icon btn_attack />
+14874	<color red>โหลดจักระ</color> + <icon btn_attack />
+14875	<color red>โหลดจักระ</color> + กดค้าง <icon btn_attack />
+14876	กลางอากาศ <color red>โหลดจักระ</color> + <icon btn_attack />
+14877	<icon btn_shuriken /><icon btn_shuriken />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_shuriken /><icon btn_shuriken /><icon btn_shuriken />
+14878	<icon btn_shuriken /><icon btn_shuriken /><icon btn_shuriken />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_shuriken /><icon btn_shuriken /><icon btn_shuriken />
+14887	<icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack />
+14888	<icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack />
+14890	<icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack />
+14891	<icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack />
+14892	<icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14894	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack />
+14895	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14897	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack />
+14920	เอียง <icon stick_l />, <icon btn_attack /><icon btn_attack /><icon btn_attack />
+14921	เอียง <icon stick_l />, <icon btn_attack />
+14922	เอียง <icon stick_l />, <icon btn_attack /> แล้วจบด้วย <icon btn_attack />
+14923	เอียง <icon stick_l />, <icon btn_attack /><icon btn_attack />
+14924	เอียง <icon stick_l />, <icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14925	เอียง <icon stick_l />, <icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14926	<color red>ป้องกัน</color> + <icon btn_attack />
+14927	<color red>* การโจมตีที่ป้องกันไม่ได้</color>
+14928	<icon btn_attack /> กลางอากาศ
+14929	<icon btn_attack /><icon btn_attack /> กลางอากาศ
+14930	<icon btn_attack /><icon btn_attack /><icon btn_attack /> กลางอากาศ
+14931	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /> กลางอากาศ
+14932	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /> กลางอากาศ
+14933	<icon btn_shuriken /><icon btn_shuriken /> กลางอากาศ
+14934	<icon btn_shuriken /><icon btn_shuriken /><icon btn_shuriken /> กลางอากาศ
+14938	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14939	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /> กลางอากาศ
+14941	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /> กลางอากาศ
+14943	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack />
+14947	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14952	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14955	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack />
+14956	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack />
+14957	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14958	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /> กลางอากาศ
+14959	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon stick_lu /><icon btn_attack /> กลางอากาศ
+14960	<icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /> กลางอากาศ
+14962	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />(<icon stick_ll /> หรือ <icon stick_lr />)<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14967	<icon btn_attack /><icon btn_attack /><icon btn_attack /><icon stick_ld /><icon btn_attack /> กลางอากาศ
+14970	<icon btn_supportl /> หรือ <icon btn_supportr />
+14971	กดค้าง <icon btn_attack />
+14972	หลังจาก<color red>การโจมตีเริ่มโจมตีร่วมทีม</color>โดน กด <icon btn_supportl /> หรือ <icon btn_supportr />
+14973	<color red>* ทำได้เมื่อสะสมเกจซัพพอร์ตไว้เท่านั้น</color>
+14974	หลังจากโดน<color red>การโจมตีร่วมทีม</color>, <icon btn_supportl /> หรือ <icon btn_supportr />
+14975	กดลง <icon stick_r />
+14976	<color red>* กดอีกครั้งเพื่อปล่อย</color>
+14977	เอียง <icon stick_r /> ขณะ<color red>ล็อกเป้า</color>
+14982	ระหว่าง<color red>กระโดด</color> กด <icon btn_jump />
+14983	กลางอากาศ <icon key_l /> หรือ <icon key_r />
+14984	กลางอากาศ <icon key_l />
+14987	กลางอากาศ <icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack /><icon btn_attack />
+14988	<icon btn_supportl /> หรือ <icon btn_supportr /> ซัพพอร์ตจะรับแรงกระแทกแทนเมื่อคุณโดน<color red>โต้กลับ</color>
+14989	เมื่อโดน<color red>ทำลายการป้องกัน</color> ซัพพอร์ตจะป้องกันการโจมตีให้คุณ
+14990	เมื่อโดน<color red>ตกขอบ</color> ซัพพอร์ตจะมาแทนที่คุณ
+14991	<color red>โหลดจักระ</color> + <icon btn_attack />
+14992	<icon stick_rl /> หรือ <icon stick_rr />
+14993	กด <icon btn_kawarimi /> ในช่วงที่การโจมตีโดนคุณ
+14996	<color red>* ใช้ท่าลับผสานได้กับชุดตัวละครบางคู่</color>
+14997	เมื่อเกจสตอร์มเต็ม กด <icon btn_chakra /><icon btn_chakra /><icon btn_chakra /><icon btn_attack />
+14998	<color red>ป้องกัน</color> + <icon btn_shuriken />
+15000	(การตื่นพลัง)
+15004	<color red>โหลดจักระ</color> + <icon btn_attack /><icon btn_attack /><icon btn_attack />
+15005	<color red>* กด <icon btn_attack /> หลายครั้งเพื่อโจมตีหลายครั้ง (สูงสุด 3 ครั้ง)</color>
+15006	<color red>โหลดจักระ</color> + <icon btn_attack /><icon btn_attack />
+15007	<color red>* หลังใช้ กด <icon btn_attack /> เพื่อใช้เทคนิครอง</color>
+15009	เอียง <icon stick_l />, <icon btn_attack />
