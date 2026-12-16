@@ -817,45 +817,28 @@ jobs:
             fi
           fi
 
-          # Thai translation (experimental). Never stops the build: every command runs in a subshell with set +e.
-          # Step 1 (here): check and merge translation/th_*.tsv against eng_text.tsv, report in diag/thai_check.txt.
-          # Step 2 (TODO): export eng_text.tsv from the game with msgtool.py, and write the merged text back into the game.
-          if [[ "${APPLY_THAI:-false}" == "true" ]]; then
-            (
-              set +e
-              TT="$WORKSPACE/own_repo/translation"
-              REPORT="$D/thai_check.txt"
-              : > "$REPORT"
-              if [[ ! -f "$TT/thai_tools.py" ]]; then
-                echo "translation/thai_tools.py is not in the repo: nothing to do" >> "$REPORT"
-                exit 0
-              fi
-              ls -la "$TT" >> "$REPORT" 2>&1
-              ENG="$RUNNER_TEMP/eng_text.tsv"
-              # TODO: create "$ENG" from the game with msgtool.py (the export command goes here once it is known)
-              # python "$TT/msgtool.py" export <messageInfo.bin.xfbin> "$ENG"
-              if [[ -s "$ENG" ]]; then
-                python "$TT/thai_tools.py" check "$ENG" "$TT"/th_*.tsv >> "$REPORT" 2>&1
-                python "$TT/thai_tools.py" merge "$ENG" "$D/th_full.tsv" "$TT"/th_*.tsv >> "$REPORT" 2>&1
-              else
-                echo "eng_text.tsv was not created yet (the msgtool.py export step is still a TODO)" >> "$REPORT"
-              fi
-              cat "$REPORT"
-            )
-            echo "Thai translation: see diag/thai_check.txt (the IPA text is not translated yet)" >> "$D/gl_capture_result.txt"
-          fi
-
-          # Thai font overlay: eng font.gfx from RomFS -> add Thai glyphs -> overlay root -> run 2/3 get --romfs-overlay
+          # Thai translation + Thai font (experimental), put into a RomFS overlay that run 2/3 lay over the game.
+          # Never stops the build: every command runs with set +e and the overlay is used only for the parts that passed.
+          #   font : eng font.gfx -> + Thai glyphs                          -> overlay/data/ui/flash/OTHER/fonts_family/eng/font.gfx
+          #   text : eng messageInfo (dataRegion.cpk) -> th merge -> thai_shape -> msgtool import -> copy of patch/2/launch.cpk + that file
+          #          -> overlay/data/patch/2/launch.cpk  (the patch CPK already overrides the base CPK, as it does for arae)
           if [[ "${APPLY_THAI:-false}" == "true" ]]; then
             TT="$WORKSPACE/own_repo/translation"
             TTF="$(ls "$TT"/Sarabun*.ttf 2>/dev/null | head -n 1)"
             OVERLAY="$RUNNER_TEMP/rom_overlay"
             FONT_REL="data/ui/flash/OTHER/fonts_family/eng/font.gfx"
+            MSG_REL="data/message/SWITCH/eng/messageInfo.bin.xfbin"
+            REPORT="$D/thai_check.txt"
             IMG="$(find "$EXT" -maxdepth 2 -name RomFS.img 2>/dev/null | head -n 1)"
-            THAI_FONT_OK=0
+            THAI_FONT_OK=0; THAI_TEXT_OK=0
+            : > "$REPORT"
             set +e
+            rm -rf "$OVERLAY"; mkdir -p "$OVERLAY"
+            ls -la "$TT" >> "$REPORT" 2>&1
+
+            # ---- font ----
             if [[ -f "$TT/thai_font.py" && -n "$TTF" && -n "$IMG" ]]; then
-              rm -rf "$OVERLAY"; mkdir -p "$OVERLAY/$(dirname "$FONT_REL")"
+              mkdir -p "$OVERLAY/$(dirname "$FONT_REL")"
               python - "$IMG" "$FONT_REL" "$RUNNER_TEMP/font_eng_orig.gfx" > "$D/thai_font_extract.txt" 2>&1 <<'PYX'
           import os, sys
           sys.path[:0] = [os.path.join(os.getcwd(), 'dm/tools'), os.path.join(os.getcwd(), 'dm/gfx/tools')]
@@ -876,13 +859,64 @@ jobs:
                   --text "สวัสดีครับ ป้า ฝ๊ ฟ่ ปี่ น้ำ ผู้ชาย" --out "$D/thai_preview.png" --px 64 >> "$D/thai_font_inject.txt" 2>&1
               fi
             fi
-            set -e
-            if [[ "$THAI_FONT_OK" -eq 1 ]]; then
-              PACK_EXTRA=(--romfs-overlay "$OVERLAY")
-              echo "Thai font overlay: ready (run 2/3 use it)" >> "$D/gl_capture_result.txt"
+            [[ "$THAI_FONT_OK" -eq 0 ]] && rm -rf "$OVERLAY/data/ui"
+
+            # ---- text ----
+            TW="$RUNNER_TEMP/thai_work"; rm -rf "$TW"; mkdir -p "$TW"
+            if [[ -f "$TT/thai_tools.py" && -f "$TT/msgtool.py" && -f "$TT/thai_shape.py" && -f "$TT/cpk_build.py" && -n "$IMG" ]] && ls "$TT"/th_*.tsv > /dev/null 2>&1; then
+              python - "$IMG" "$MSG_REL" "$TW/eng.xfbin" "$TW/patch_orig.cpk" > "$D/thai_text_extract.txt" 2>&1 <<'PYX2'
+          import os, sys
+          sys.path[:0] = [os.path.join(os.getcwd(), 'dm/tools'), os.path.join(os.getcwd(), 'dm/gfx/tools')]
+          import romfs, cpk
+          img, want, out_eng, out_patch = sys.argv[1:5]
+          p = img + '/data/launch/dataRegion.cpk'
+          nm = lambda e: str(e[0] if isinstance(e, (tuple, list)) else e)
+          ent = [e for e in cpk.files(p) if nm(e) == want]
+          assert len(ent) == 1, 'eng messageInfo not found in dataRegion.cpk: %d' % len(ent)
+          data = cpk.read(p, ent[0])
+          assert data[:4] == b'NUCC', 'not an xfbin: %r' % data[:8]
+          open(out_eng, 'wb').write(data)
+          open(out_patch, 'wb').write(romfs.Path(img + '/data/patch/2/launch.cpk').read_bytes())
+          print('eng messageInfo', len(data), 'bytes; patch cpk saved')
+          PYX2
+              if [[ -s "$TW/eng.xfbin" && -s "$TW/patch_orig.cpk" ]] \
+                 && python "$TT/msgtool.py" export "$TW/eng.xfbin" "$TW/eng_text.tsv" >> "$REPORT" 2>&1 \
+                 && python "$TT/thai_tools.py" check "$TW/eng_text.tsv" "$TT"/th_*.tsv >> "$REPORT" 2>&1 \
+                 && python "$TT/thai_tools.py" merge "$TW/eng_text.tsv" "$TW/th_full.tsv" "$TT"/th_*.tsv >> "$REPORT" 2>&1 \
+                 && python "$TT/thai_shape.py" "$TW/th_full.tsv" "$TW/th_shaped.tsv" >> "$REPORT" 2>&1 \
+                 && python "$TT/msgtool.py" import "$TW/eng.xfbin" "$TW/th_shaped.tsv" "$TW/th.xfbin" >> "$REPORT" 2>&1 \
+                 && python "$TT/cpk_build.py" "$TW/patch_orig.cpk" "$TW/launch_th.cpk" "$MSG_REL" "$TW/th.xfbin" >> "$REPORT" 2>&1; then
+                # read the new CPK back with the packer's own CPK reader before it is used
+                python - "$TW/launch_th.cpk" "$MSG_REL" "$TW/th.xfbin" > "$D/thai_cpk_verify.txt" 2>&1 <<'PYX3'
+          import os, sys
+          sys.path[:0] = [os.path.join(os.getcwd(), 'dm/gfx/tools')]
+          import cpk
+          p, want, ref = sys.argv[1:4]
+          nm = lambda e: str(e[0] if isinstance(e, (tuple, list)) else e)
+          ents = list(cpk.files(p))
+          print('entries:', len(ents))
+          mine = [e for e in ents if nm(e) == want]
+          assert len(mine) == 1 and cpk.read(p, mine[0]) == open(ref, 'rb').read(), 'new entry does not read back'
+          for e in ents: cpk.read(p, e)
+          print('all entries read back: ok')
+          PYX3
+                if grep -q "all entries read back: ok" "$D/thai_cpk_verify.txt"; then
+                  mkdir -p "$OVERLAY/data/patch/2"
+                  cp "$TW/launch_th.cpk" "$OVERLAY/data/patch/2/launch.cpk"
+                  THAI_TEXT_OK=1
+                fi
+              fi
             else
-              echo "Thai font overlay: NOT made (see thai_font_*.txt; translation/ files and a Sarabun*.ttf needed)" >> "$D/gl_capture_result.txt"
+              echo "text step skipped: need translation/ thai_tools.py msgtool.py thai_shape.py cpk_build.py th_*.tsv" >> "$REPORT"
             fi
+            rm -rf "$TW"
+            set -e
+
+            cat "$REPORT" | head -n 80
+            if [[ "$THAI_FONT_OK" -eq 1 || "$THAI_TEXT_OK" -eq 1 ]]; then
+              PACK_EXTRA=(--romfs-overlay "$OVERLAY")
+            fi
+            echo "Thai overlay: font=$THAI_FONT_OK text=$THAI_TEXT_OK (1 = in the overlay for run 2/3; see thai_check.txt, thai_font_*.txt, thai_cpk_verify.txt)" >> "$D/gl_capture_result.txt"
           fi
 
           # Collect the GLSL files captured on the iPhone (zip in the repo root,
