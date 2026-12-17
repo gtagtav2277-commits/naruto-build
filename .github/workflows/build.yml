@@ -16,6 +16,19 @@ on:
         required: false
         type: string
         default: "01003F800CF5C000"
+      lock_30fps:
+        description: "Lock the game at 30 fps and hold late frames evenly (steadier than letting the rate float). Untick to leave the frame rate alone"
+        required: true
+        type: boolean
+        default: true
+      low_memory_mode:
+        description: "true = lock handheld mode and no upscale into the app (lighter, safest for 4 GB of RAM). false = leave them to the app settings"
+        required: true
+        type: choice
+        default: "false"
+        options:
+          - "true"
+          - "false"
       use_captured_gl_shaders:
         description: "Use the GLSL files captured on the iPhone (gl_capture.zip in this repo) for a second build"
         required: true
@@ -26,6 +39,11 @@ on:
         required: true
         type: boolean
         default: true
+      publish_romfs:
+        description: "Also publish RomFS.img in the release (split into 1.9 GB parts because GitHub allows 2 GB per file)"
+        required: true
+        type: boolean
+        default: false
       naruto_ui_theme:
         description: "Black and orange touch buttons, with Naruto icons (shuriken, kunai, spiral, flame) on A/B/X/Y"
         required: true
@@ -312,6 +330,8 @@ jobs:
         env:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
+          LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
+          LOCK_30FPS: ${{ inputs.lock_30fps }}
           EXTRA_ENV: ${{ inputs.extra_env }}
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
@@ -591,53 +611,66 @@ jobs:
               }
               for (int i = 0; i < 16; i++) out[i] = pal[(bits >> (3 * i)) & 7];
           }
-          /* kind: 1 = BC1, 2 = BC2, 3 = BC3, 4 = BC4 (R8), 5 = BC5 (RG8).
+          /* kind: 1 = BC1, 2 = BC2, 3 = BC3, 4 = BC4 (R8), 5 = BC5 (RG8), 6 = BC7 (RGBA8).
              Decodes a w x h region of blocks (pitch = bytes per block row) into tightly packed texels.
-             Texel size: 4, 4, 4, 1, 2. Returns 0 on success, -1 if the kind is not handled. */
-          static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
-              int bpp = (kind <= 3 || kind == 6) ? 4 : (kind == 4 ? 1 : 2);
-              int bsz = (kind == 1 || kind == 4) ? 8 : 16;
-              uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
-              if (kind < 1 || kind > 6) return -1;
-              for (uint32_t by = 0; by < bh; by++) {
-                  for (uint32_t bx = 0; bx < bw; bx++) {
-                      const uint8_t *b = src + (size_t)by * pitch + (size_t)bx * bsz;
-                      uint8_t px[16][4];
-                      uint8_t ch0[16], ch1[16];
-                      if (kind == 1) nobc_color_block(b, px, 0);
-                      else if (kind == 2) {
-                          nobc_color_block(b + 8, px, 1);
-                          for (int i = 0; i < 16; i++) {
-                              unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
-                              px[i][3] = (uint8_t)(n * 17);
-                          }
-                      } else if (kind == 3) {
-                          nobc_color_block(b + 8, px, 1);
-                          nobc_chan_block(b, ch0);
-                          for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
-                      } else if (kind == 6) {
-                          nobc7_block(b, px);
-                      } else if (kind == 4) {
-                          nobc_chan_block(b, ch0);
-                      } else {
-                          nobc_chan_block(b, ch0);
-                          nobc_chan_block(b + 8, ch1);
+             Texel size: 4, 4, 4, 1, 2, 4. Returns 0 on success, -1 if the kind is not handled.
+             A big texture is decoded by several threads at once (one block row each): a texture upload must not hold the game for long. */
+          typedef struct { int kind, bpp, bsz; const uint8_t *src; size_t pitch; uint32_t w, h, bw; uint8_t *dst; } nobc_job;
+          static void nobc_row(void *ctx, size_t byi) {
+              const nobc_job *J = (const nobc_job *)ctx;
+              int kind = J->kind, bpp = J->bpp, bsz = J->bsz;
+              uint32_t by = (uint32_t)byi, w = J->w, h = J->h;
+              for (uint32_t bx = 0; bx < J->bw; bx++) {
+                  const uint8_t *b = J->src + (size_t)by * J->pitch + (size_t)bx * bsz;
+                  uint8_t px[16][4];
+                  uint8_t ch0[16], ch1[16];
+                  if (kind == 1) nobc_color_block(b, px, 0);
+                  else if (kind == 2) {
+                      nobc_color_block(b + 8, px, 1);
+                      for (int i = 0; i < 16; i++) {
+                          unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
+                          px[i][3] = (uint8_t)(n * 17);
                       }
-                      for (int j = 0; j < 4; j++) {
-                          uint32_t y = by * 4 + (uint32_t)j;
-                          if (y >= h) break;
-                          for (int i = 0; i < 4; i++) {
-                              uint32_t x = bx * 4 + (uint32_t)i;
-                              if (x >= w) break;
-                              uint8_t *d = dst + ((size_t)y * w + x) * bpp;
-                              int k = j * 4 + i;
-                              if (kind <= 3 || kind == 6) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
-                              else if (kind == 4) d[0] = ch0[k];
-                              else { d[0] = ch0[k]; d[1] = ch1[k]; }
-                          }
+                  } else if (kind == 3) {
+                      nobc_color_block(b + 8, px, 1);
+                      nobc_chan_block(b, ch0);
+                      for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
+                  } else if (kind == 6) {
+                      nobc7_block(b, px);
+                  } else if (kind == 4) {
+                      nobc_chan_block(b, ch0);
+                  } else {
+                      nobc_chan_block(b, ch0);
+                      nobc_chan_block(b + 8, ch1);
+                  }
+                  for (int j = 0; j < 4; j++) {
+                      uint32_t y = by * 4 + (uint32_t)j;
+                      if (y >= h) break;
+                      for (int i = 0; i < 4; i++) {
+                          uint32_t x = bx * 4 + (uint32_t)i;
+                          if (x >= w) break;
+                          uint8_t *d = J->dst + ((size_t)y * w + x) * bpp;
+                          int k = j * 4 + i;
+                          if (kind <= 3 || kind == 6) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
+                          else if (kind == 4) d[0] = ch0[k];
+                          else { d[0] = ch0[k]; d[1] = ch1[k]; }
                       }
                   }
               }
+          }
+          static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
+              if (kind < 1 || kind > 6) return -1;
+              nobc_job J;
+              J.kind = kind; J.bpp = (kind <= 3 || kind == 6) ? 4 : (kind == 4 ? 1 : 2); J.bsz = (kind == 1 || kind == 4) ? 8 : 16;
+              J.src = src; J.pitch = pitch; J.w = w; J.h = h; J.bw = (w + 3) / 4; J.dst = dst;
+              uint32_t bh = (h + 3) / 4;
+          #ifdef __APPLE__
+              if (bh >= 8 && (size_t)w * h >= 65536) {
+                  dispatch_apply_f(bh, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), &J, nobc_row);
+                  return 0;
+              }
+          #endif
+              for (uint32_t by = 0; by < bh; by++) nobc_row(&J, by);
               return 0;
           }
           NOBC_CORE_EOF
@@ -912,23 +945,30 @@ jobs:
           zf.close()
           CPK_EXPORT_EOF
 
-          # iPhone 13 / A15 profile: BC CPU fallback, FPS display, 30 FPS target.
-          # Do not bake a fixed operation mode or disable upscaling: leave in-game
-          # graphics/resolution controls available where the port exposes them.
           cat <<'EOF' > "$ENVF"
           DM_PROF_TEX_BC_CPU=1
           DM_SHOW_FPS=1
           EOF
 
+          if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
+            cat <<'EOF' >> "$ENVF"
+          DM_OPMODE=0
+          DM_PRESENT_UPSCALE=off
+          EOF
+          fi
+
+          if [[ "${LOCK_30FPS:-true}" == "true" ]]; then
+            cat <<'EOF' >> "$ENVF"
+          DM_FPS_TARGET=30
+          DM_FPS_HOLD=on
+          EOF
+          fi
+
           if [[ -n "${EXTRA_ENV:-}" ]]; then
             echo "$EXTRA_ENV" | tr ';' '\n' \
               | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
-              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' \
-              | grep -vE '^DM_FPS_TARGET=' >> "$ENVF" || true
+              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' >> "$ENVF" || true
           fi
-
-          # Enforce the 30 FPS target; EXTRA_ENV cannot override it.
-          echo 'DM_FPS_TARGET=30' >> "$ENVF"
 
           echo "--- env baked into the app ---"
           cat "$ENVF"
@@ -1148,29 +1188,86 @@ jobs:
           ls -la "$D"
           exit 0
 
-      - name: Publish NxNative.ipa only
+      - name: Publish results to a private release (no artifact quota)
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH_ROMFS: ${{ inputs.publish_romfs }}
         shell: bash
         run: |
-          set -euo pipefail
-          OUT="$RUNNER_TEMP/release-files"
-          mkdir -p "$OUT"
+          set +e
+          shopt -s nullglob
+          OUT="$RUNNER_TEMP/release-files"          # the IPA, the diagnostics and the logs: one release
+          OUTR="$RUNNER_TEMP/release-romfs"         # the RomFS image (in parts): a release of its own
+          mkdir -p "$OUT" "$OUTR"
 
-          if [[ ! -s "$RUNNER_TEMP/NxNative.ipa" ]]; then
-            echo "::error::NxNative.ipa was not built; see the workflow logs."
-            exit 1
+          if [[ -s "$RUNNER_TEMP/NxNative.ipa" ]]; then
+            cp "$RUNNER_TEMP/NxNative.ipa" "$OUT/NxNative.ipa"
           fi
-          cp "$RUNNER_TEMP/NxNative.ipa" "$OUT/NxNative.ipa"
+          if [[ -s "$RUNNER_TEMP/NxNative-plain.ipa" ]] && ! cmp -s "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/NxNative-plain.ipa"; then
+            cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUT/NxNative-plain.ipa"
+          fi
 
-          echo "Files to publish:"
+          if [[ -s "$RUNNER_TEMP/NxNative-TextFont.zip" ]]; then
+            cp "$RUNNER_TEMP/NxNative-TextFont.zip" "$OUT/NxNative-TextFont.zip"
+          fi
+
+          # RomFS.img (separate RomFS build). GitHub allows at most 2 GiB per release file,
+          # so a bigger image is cut into 1900 MiB parts. Join them again with:
+          #   Mac/Linux: cat RomFS.img.part-* > RomFS.img
+          #   Windows:   copy /b RomFS.img.part-aa+RomFS.img.part-ab+... RomFS.img
+          mkdir -p "$RUNNER_TEMP/diag"
+          find "$RUNNER_TEMP" \( -path "$OUT" -o -path "$OUTR" \) -prune -o -type f -iname '*romfs*' -exec ls -l {} + > "$RUNNER_TEMP/diag/romfs_search.txt" 2>&1
+          if [[ "${PUBLISH_ROMFS:-false}" == "true" ]]; then
+            ROMFS="$(find "$RUNNER_TEMP" \( -path "$OUT" -o -path "$OUTR" \) -prune -o -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1)"
+            if [[ -n "$ROMFS" ]]; then
+              echo "RomFS found: $ROMFS"
+              RSIZE="$(wc -c < "$ROMFS" | tr -d ' ')"
+              echo "RomFS size: $RSIZE bytes"
+              shasum -a 256 "$ROMFS" | awk '{print $1 "  RomFS.img"}' > "$OUTR/RomFS.sha256.txt"
+              if [[ "$RSIZE" -gt 2000000000 ]]; then
+                split -b 1900m "$ROMFS" "$OUTR/RomFS.img.part-" && rm -f "$ROMFS"
+              else
+                mv "$ROMFS" "$OUTR/RomFS.img"
+              fi
+            else
+              echo "RomFS.img was not found (see diag/romfs_search.txt)"
+            fi
+          fi
+
+          if [[ -d "$RUNNER_TEMP/diag" ]]; then
+            (cd "$RUNNER_TEMP" && zip -qr "$OUT/NxNative-Diagnostics.zip" diag)
+          fi
+
+          cd "$RUNNER_TEMP"
+          LOG_ITEMS=()
+          for p in GameFiles/*_build/logs GameFiles/*_build/profile GameFiles/*_survey/survey.md; do
+            LOG_ITEMS+=("$p")
+          done
+          if [[ ${#LOG_ITEMS[@]} -gt 0 ]]; then
+            zip -qr "$OUT/NxNative-Build-Logs.zip" "${LOG_ITEMS[@]}"
+          fi
+
           ls -lh "$OUT"
-          TAG="build-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "$OUT/NxNative.ipa" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "NxNative Naruto Storm 4 - iPhone 13 - Build ${GITHUB_RUN_NUMBER}" \
-            --notes "iPhone 13 / A15 BC fallback build. 30 FPS target enabled. Only NxNative.ipa is published. In-game graphics settings are not force-locked by this workflow."
+          if [[ -n "$(ls -A "$OUT")" ]]; then
+            TAG="build-${GITHUB_RUN_NUMBER}"
+            gh release create "$TAG" "$OUT"/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Build ${GITHUB_RUN_NUMBER}" \
+              --notes "Private build output (IPA, diagnostics, logs)"
+          else
+            echo "Nothing to publish."
+          fi
+
+          # The RomFS image goes in a second release, after the first one is up (the IPA is there even if this upload is slow or fails)
+          ls -lh "$OUTR"
+          if [[ -n "$(ls -A "$OUTR")" ]]; then
+            gh release create "build-${GITHUB_RUN_NUMBER}-romfs" "$OUTR"/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Build ${GITHUB_RUN_NUMBER} - RomFS" \
+              --notes "RomFS image of the build build-${GITHUB_RUN_NUMBER}, in parts when bigger than 2 GB: join them (cat RomFS.img.part-* > romfs.img)"
+          fi
+          exit 0
 
       - name: Clean up downloaded files and keys
         if: always()
