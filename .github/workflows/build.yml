@@ -995,10 +995,20 @@ jobs:
           }
 
           echo "=== run 1: plain build ==="
-          run_packer "$OUTPUT"
-          ls -lh "$OUTPUT"
-          cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
-          echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
+          # Run 1 may stop at the GL shader capture (the packer boots the game on the Mac to capture its GLSL shaders; on the runner the
+          # game can abort): the work folder is kept, so the build goes on below with the captured shaders from the repo, and only a
+          # build without any IPA at the end stops the job.
+          RUN1_OK=0
+          if run_packer "$OUTPUT"; then
+            RUN1_OK=1
+            ls -lh "$OUTPUT"
+            cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
+            echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
+          else
+            cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_failed.log"
+            echo "run 1 (plain build): failed (see packer_run1_failed.log); the build goes on with the captured shaders" > "$D/gl_capture_result.txt"
+            rm -f "$OUTPUT"
+          fi
 
           # File lists of the extracted game (names and sizes only, no game data): to see where the fonts and the texts are
           EXT="$GAME_DIR/${DM_GAME}_build/extract"
@@ -1109,8 +1119,13 @@ jobs:
                   fi
                   if [[ "$RETRY_OK" -eq 0 ]]; then
                     rm -f "$PROFILE_DIR/gl_capture.tsv"
-                    cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
-                    echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
+                    if [[ "$RUN1_OK" -eq 1 ]]; then
+                      cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
+                      echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
+                    else
+                      rm -f "$OUTPUT"
+                      echo "run 1 and run 2 failed - there is no IPA (see packer_run1_failed.log and packer_run2_failed.log)" >> "$D/gl_capture_result.txt"
+                    fi
                   fi
                 fi
               fi
@@ -1120,6 +1135,10 @@ jobs:
           fi
 
           cat "$D/gl_capture_result.txt"
+          if [[ ! -s "$OUTPUT" ]]; then
+            echo "::error::no IPA was built: see packer_run1_failed.log and packer_run2_failed.log in the diagnostics"
+            exit 1
+          fi
           ls -lh "$OUTPUT"
 
       - name: Collect shader diagnostics
