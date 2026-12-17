@@ -15,7 +15,7 @@ on:
         description: "Game title ID (16 hex characters)"
         required: false
         type: string
-        default: "01006CF00CF60000"
+        default: "01003F800CF5C000"
       low_memory_mode:
         description: "true = lock handheld mode, no upscale and 30 fps into the app. false = bake none of them, so resolution and fps can be changed in the app"
         required: true
@@ -46,16 +46,6 @@ on:
         default: true
       export_text_fonts:
         description: "Read the CPK archives inside RomFS.img: publish NxNative-TextFont.zip (text and font like files) and cpk_listing.tsv (every file in them) in the diagnostics"
-        required: true
-        type: boolean
-        default: false
-      apply_thai:
-        description: "Thai translation (experimental): Thai font into the game (overlay) + check and merge translation/th_*.tsv from this repo; the report goes in the diagnostics"
-        required: true
-        type: boolean
-        default: false
-      thai_probe:
-        description: "Thai TEST (needs apply_thai): put the Thai word ทดสอบ in front of EVERY text row. Not a translation: only shows whether the game reads the new text file"
         required: true
         type: boolean
         default: false
@@ -130,7 +120,7 @@ jobs:
           xcrun metal --version || true
           python -m pip install --upgrade pip
           python -m pip install \
-            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown pillow
+            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
 
       - name: Record build script options and tool versions
         shell: bash
@@ -148,11 +138,6 @@ jobs:
           cat "$D/tools.txt"
           ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
           cat "$D/own_repo_listing.txt"
-          # the Thai translation tools (if committed in translation/): record their options for the next step of the project
-          if [[ -f own_repo/translation/msgtool.py ]]; then
-            python own_repo/translation/msgtool.py --help > "$D/msgtool_help.txt" 2>&1 || true
-          fi
-          ls -la own_repo/translation > "$D/translation_listing.txt" 2>&1 || true
 
       - name: Collect touch-control source files (for button theming)
         shell: bash
@@ -190,6 +175,7 @@ jobs:
           GAME_URL: ${{ secrets.Game_URL }}
           UPDATE_URL: ${{ secrets.Update_URL }}
           DLC_URL: ${{ secrets.DLC_URL }}
+          DLC2_URL: ${{ secrets.DLC2_URL }}
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
@@ -252,6 +238,10 @@ jobs:
 
           if [[ -n "${DLC_URL:-}" ]]; then
             download_file "$DLC_URL" "$WORK/dlc.download"
+          fi
+
+          if [[ -n "${DLC2_URL:-}" ]]; then
+            download_file "$DLC2_URL" "$WORK/dlc2.download"
           fi
 
           chmod 600 "$WORK/prod.keys"
@@ -324,6 +314,7 @@ jobs:
           process_download("game")
           process_download("update")
           process_download("dlc")
+          process_download("dlc2")
           PY
 
           df -h "$RUNNER_TEMP" || true
@@ -340,8 +331,6 @@ jobs:
           PATCH_GL: ${{ inputs.patch_gl_bc }}
           NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
           EXPORT_TF: ${{ inputs.export_text_fonts }}
-          APPLY_THAI: ${{ inputs.apply_thai }}
-          THAI_PROBE: ${{ inputs.thai_probe }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
         run: |
@@ -356,6 +345,220 @@ jobs:
 
           # Files of the GL texture patch (kept in this workflow; applied only before run 2)
           cat > "$GLPATCH/nobc_core.h" <<'NOBC_CORE_EOF'
+          /* BC7 (unsigned RGBA) CPU decoder. Self contained; the partition tables are the standard BC7 ones. */
+          static const uint8_t nobc7_p2[64][16] = {
+              {0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1},
+              {0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,1},
+              {0,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1},
+              {0,0,0,1,0,0,1,1,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,1,0,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,1,0,1,1,1,1,1,1,1},
+              {0,0,0,1,0,0,1,1,0,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,1,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,1,0,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,1,0,1,1,1},
+              {0,0,0,1,0,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1},
+              {0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1},
+              {0,0,0,0,1,0,0,0,1,1,1,0,1,1,1,1},
+              {0,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
+              {0,0,0,0,0,0,0,0,1,0,0,0,1,1,1,0},
+              {0,1,1,1,0,0,1,1,0,0,0,1,0,0,0,0},
+              {0,0,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
+              {0,0,0,0,1,0,0,0,1,1,0,0,1,1,1,0},
+              {0,0,0,0,0,0,0,0,1,0,0,0,1,1,0,0},
+              {0,1,1,1,0,0,1,1,0,0,1,1,0,0,0,1},
+              {0,0,1,1,0,0,0,1,0,0,0,1,0,0,0,0},
+              {0,0,0,0,1,0,0,0,1,0,0,0,1,1,0,0},
+              {0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0},
+              {0,0,1,1,0,1,1,0,0,1,1,0,1,1,0,0},
+              {0,0,0,1,0,1,1,1,1,1,1,0,1,0,0,0},
+              {0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0},
+              {0,1,1,1,0,0,0,1,1,0,0,0,1,1,1,0},
+              {0,0,1,1,1,0,0,1,1,0,0,1,1,1,0,0},
+              {0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1},
+              {0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1},
+              {0,1,0,1,1,0,1,0,0,1,0,1,1,0,1,0},
+              {0,0,1,1,0,0,1,1,1,1,0,0,1,1,0,0},
+              {0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0},
+              {0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0},
+              {0,1,1,0,1,0,0,1,0,1,1,0,1,0,0,1},
+              {0,1,0,1,1,0,1,0,1,0,1,0,0,1,0,1},
+              {0,1,1,1,0,0,1,1,1,1,0,0,1,1,1,0},
+              {0,0,0,1,0,0,1,1,1,1,0,0,1,0,0,0},
+              {0,0,1,1,0,0,1,0,0,1,0,0,1,1,0,0},
+              {0,0,1,1,1,0,1,1,1,1,0,1,1,1,0,0},
+              {0,1,1,0,1,0,0,1,1,0,0,1,0,1,1,0},
+              {0,0,1,1,1,1,0,0,1,1,0,0,0,0,1,1},
+              {0,1,1,0,0,1,1,0,1,0,0,1,1,0,0,1},
+              {0,0,0,0,0,1,1,0,0,1,1,0,0,0,0,0},
+              {0,1,0,0,1,1,1,0,0,1,0,0,0,0,0,0},
+              {0,0,1,0,0,1,1,1,0,0,1,0,0,0,0,0},
+              {0,0,0,0,0,0,1,0,0,1,1,1,0,0,1,0},
+              {0,0,0,0,0,1,0,0,1,1,1,0,0,1,0,0},
+              {0,1,1,0,1,1,0,0,1,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,0,1,1,0,0,1,0,0,1},
+              {0,1,1,0,0,0,1,1,1,0,0,1,1,1,0,0},
+              {0,0,1,1,1,0,0,1,1,1,0,0,0,1,1,0},
+              {0,1,1,0,1,1,0,0,1,1,0,0,1,0,0,1},
+              {0,1,1,0,0,0,1,1,0,0,1,1,1,0,0,1},
+              {0,1,1,1,1,1,1,0,1,0,0,0,0,0,0,1},
+              {0,0,0,1,1,0,0,0,1,1,1,0,0,1,1,1},
+              {0,0,0,0,1,1,1,1,0,0,1,1,0,0,1,1},
+              {0,0,1,1,0,0,1,1,1,1,1,1,0,0,0,0},
+              {0,0,1,0,0,0,1,0,1,1,1,0,1,1,1,0},
+              {0,1,0,0,0,1,0,0,0,1,1,1,0,1,1,1},
+          };
+          static const uint8_t nobc7_p3[64][16] = {
+              {0,0,1,1,0,0,1,1,0,2,2,1,2,2,2,2},
+              {0,0,0,1,0,0,1,1,2,2,1,1,2,2,2,1},
+              {0,0,0,0,2,0,0,1,2,2,1,1,2,2,1,1},
+              {0,2,2,2,0,0,2,2,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,0,1,1,2,2,1,1,2,2},
+              {0,0,1,1,0,0,1,1,0,0,2,2,0,0,2,2},
+              {0,0,2,2,0,0,2,2,1,1,1,1,1,1,1,1},
+              {0,0,1,1,0,0,1,1,2,2,1,1,2,2,1,1},
+              {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2},
+              {0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2},
+              {0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2},
+              {0,0,1,2,0,0,1,2,0,0,1,2,0,0,1,2},
+              {0,1,1,2,0,1,1,2,0,1,1,2,0,1,1,2},
+              {0,1,2,2,0,1,2,2,0,1,2,2,0,1,2,2},
+              {0,0,1,1,0,1,1,2,1,1,2,2,1,2,2,2},
+              {0,0,1,1,2,0,0,1,2,2,0,0,2,2,2,0},
+              {0,0,0,1,0,0,1,1,0,1,1,2,1,1,2,2},
+              {0,1,1,1,0,0,1,1,2,0,0,1,2,2,0,0},
+              {0,0,0,0,1,1,2,2,1,1,2,2,1,1,2,2},
+              {0,0,2,2,0,0,2,2,0,0,2,2,1,1,1,1},
+              {0,1,1,1,0,1,1,1,0,2,2,2,0,2,2,2},
+              {0,0,0,1,0,0,0,1,2,2,2,1,2,2,2,1},
+              {0,0,0,0,0,0,1,1,0,1,2,2,0,1,2,2},
+              {0,0,0,0,1,1,0,0,2,2,1,0,2,2,1,0},
+              {0,1,2,2,0,1,2,2,0,0,1,1,0,0,0,0},
+              {0,0,1,2,0,0,1,2,1,1,2,2,2,2,2,2},
+              {0,1,1,0,1,2,2,1,1,2,2,1,0,1,1,0},
+              {0,0,0,0,0,1,1,0,1,2,2,1,1,2,2,1},
+              {0,0,2,2,1,1,0,2,1,1,0,2,0,0,2,2},
+              {0,1,1,0,0,1,1,0,2,0,0,2,2,2,2,2},
+              {0,0,1,1,0,1,2,2,0,1,2,2,0,0,1,1},
+              {0,0,0,0,2,0,0,0,2,2,1,1,2,2,2,1},
+              {0,0,0,0,0,0,0,2,1,1,2,2,1,2,2,2},
+              {0,2,2,2,0,0,2,2,0,0,1,2,0,0,1,1},
+              {0,0,1,1,0,0,1,2,0,0,2,2,0,2,2,2},
+              {0,1,2,0,0,1,2,0,0,1,2,0,0,1,2,0},
+              {0,0,0,0,1,1,1,1,2,2,2,2,0,0,0,0},
+              {0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0},
+              {0,1,2,0,2,0,1,2,1,2,0,1,0,1,2,0},
+              {0,0,1,1,2,2,0,0,1,1,2,2,0,0,1,1},
+              {0,0,1,1,1,1,2,2,2,2,0,0,0,0,1,1},
+              {0,1,0,1,0,1,0,1,2,2,2,2,2,2,2,2},
+              {0,0,0,0,0,0,0,0,2,1,2,1,2,1,2,1},
+              {0,0,2,2,1,1,2,2,0,0,2,2,1,1,2,2},
+              {0,0,2,2,0,0,1,1,0,0,2,2,0,0,1,1},
+              {0,2,2,0,1,2,2,1,0,2,2,0,1,2,2,1},
+              {0,1,0,1,2,2,2,2,2,2,2,2,0,1,0,1},
+              {0,0,0,0,2,1,2,1,2,1,2,1,2,1,2,1},
+              {0,1,0,1,0,1,0,1,0,1,0,1,2,2,2,2},
+              {0,2,2,2,0,1,1,1,0,2,2,2,0,1,1,1},
+              {0,0,0,2,1,1,1,2,0,0,0,2,1,1,1,2},
+              {0,0,0,0,2,1,1,2,2,1,1,2,2,1,1,2},
+              {0,2,2,2,0,1,1,1,0,1,1,1,0,2,2,2},
+              {0,0,0,2,1,1,1,2,1,1,1,2,0,0,0,2},
+              {0,1,1,0,0,1,1,0,0,1,1,0,2,2,2,2},
+              {0,0,0,0,0,0,0,0,2,1,1,2,2,1,1,2},
+              {0,1,1,0,0,1,1,0,2,2,2,2,2,2,2,2},
+              {0,0,2,2,0,0,1,1,0,0,1,1,0,0,2,2},
+              {0,0,2,2,1,1,2,2,1,1,2,2,0,0,2,2},
+              {0,0,0,0,0,0,0,0,0,0,0,0,2,1,1,2},
+              {0,0,0,2,0,0,0,1,0,0,0,2,0,0,0,1},
+              {0,2,2,2,1,2,2,2,0,2,2,2,1,2,2,2},
+              {0,1,0,1,2,2,2,2,2,2,2,2,2,2,2,2},
+              {0,1,1,1,2,0,1,1,2,2,0,1,2,2,2,0},
+          };
+          static const uint8_t nobc7_a2[64] = {15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,2,8,2,2,8,8,15,2,8,2,2,8,8,2,2,15,15,6,8,2,8,15,15,2,8,2,2,2,15,15,6,6,2,6,8,15,15,2,2,15,15,15,15,15,2,2,15};
+          static const uint8_t nobc7_a3a[64] = {3,3,15,15,8,3,15,15,8,8,6,6,6,5,3,3,3,3,8,15,3,3,6,10,5,8,8,6,8,5,15,15,8,15,3,5,6,10,8,15,15,3,15,5,15,15,15,15,3,15,5,5,5,8,5,10,5,10,8,13,15,12,3,3};
+          static const uint8_t nobc7_a3b[64] = {15,8,8,3,15,15,3,8,15,15,15,15,15,15,15,8,15,8,15,3,15,8,15,8,3,15,6,10,15,15,10,8,15,3,15,10,10,8,9,10,6,15,8,15,3,6,6,8,15,3,15,15,15,15,15,15,15,15,15,15,3,15,15,8};
+          static const uint8_t nobc7_w2[4] = {0, 21, 43, 64};
+          static const uint8_t nobc7_w3[8] = {0, 9, 18, 27, 37, 46, 55, 64};
+          static const uint8_t nobc7_w4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
+          static inline unsigned nobc7_bits(const uint8_t *b, unsigned pos, unsigned n) {
+              unsigned v = 0;
+              for (unsigned i = 0; i < n; i++) v |= (unsigned)((b[(pos + i) >> 3] >> ((pos + i) & 7)) & 1) << i;
+              return v;
+          }
+          static inline unsigned nobc7_unq(unsigned v, unsigned n) { return n >= 8 ? v : (v << (8 - n)) | (v >> (2 * n - 8)); }
+          /* one 16 byte block -> 16 RGBA texels. An invalid block (mode bits all zero) gives transparent black. */
+          static void nobc7_block(const uint8_t *b, uint8_t out[16][4]) {
+              static const uint8_t SUBS[8] = {3, 2, 3, 2, 1, 1, 1, 2}, PB[8] = {4, 6, 6, 6, 0, 0, 0, 6},
+                  CB[8] = {4, 6, 5, 7, 5, 7, 7, 5}, AB[8] = {0, 0, 0, 0, 6, 8, 7, 5}, IB[8] = {3, 3, 2, 2, 2, 2, 4, 2};
+              int mode = 0;
+              while (mode < 8 && !((b[0] >> mode) & 1)) mode++;
+              if (mode >= 8) { for (int i = 0; i < 16; i++) out[i][0] = out[i][1] = out[i][2] = out[i][3] = 0; return; }
+              unsigned pos = mode + 1;
+              unsigned subs = SUBS[mode], part = nobc7_bits(b, pos, PB[mode]); pos += PB[mode];
+              unsigned rot = 0, isel = 0;
+              if (mode == 4 || mode == 5) { rot = nobc7_bits(b, pos, 2); pos += 2; }
+              if (mode == 4) { isel = nobc7_bits(b, pos, 1); pos += 1; }
+              unsigned ne = subs * 2, cb = CB[mode], ab = AB[mode];
+              unsigned ep[6][4];
+              for (int ch = 0; ch < 3; ch++) for (unsigned e = 0; e < ne; e++) { ep[e][ch] = nobc7_bits(b, pos, cb); pos += cb; }
+              if (ab) for (unsigned e = 0; e < ne; e++) { ep[e][3] = nobc7_bits(b, pos, ab); pos += ab; }
+              unsigned pbit[6] = {0, 0, 0, 0, 0, 0}, pb_bits = 0;
+              if (mode == 0 || mode == 3 || mode == 6 || mode == 7) {   /* one P-bit per endpoint */
+                  for (unsigned e = 0; e < ne; e++) { pbit[e] = nobc7_bits(b, pos, 1); pos += 1; }
+                  pb_bits = 1;
+              } else if (mode == 1) {   /* one P-bit shared by the two endpoints of a subset */
+                  for (unsigned s = 0; s < subs; s++) { pbit[2 * s] = pbit[2 * s + 1] = nobc7_bits(b, pos, 1); pos += 1; }
+                  pb_bits = 1;
+              }
+              uint8_t col[6][4];
+              for (unsigned e = 0; e < ne; e++) {
+                  for (int ch = 0; ch < 3; ch++) {
+                      unsigned v = ep[e][ch], n = cb;
+                      if (pb_bits) { v = (v << 1) | pbit[e]; n++; }
+                      col[e][ch] = (uint8_t)nobc7_unq(v, n);
+                  }
+                  if (ab) {
+                      unsigned v = ep[e][3], n = ab;
+                      if (pb_bits && mode != 1) { v = (v << 1) | pbit[e]; n++; }
+                      col[e][3] = (uint8_t)nobc7_unq(v, n);
+                  } else col[e][3] = 255;
+              }
+              uint8_t sub[16], anchor[3] = {0, 0, 0};
+              for (int i = 0; i < 16; i++) sub[i] = subs == 1 ? 0 : subs == 2 ? nobc7_p2[part][i] : nobc7_p3[part][i];
+              if (subs >= 2) anchor[1] = subs == 2 ? nobc7_a2[part] : nobc7_a3a[part];
+              if (subs == 3) anchor[2] = nobc7_a3b[part];
+              unsigned ib = IB[mode], ib2 = mode == 4 ? 3 : mode == 5 ? 2 : 0;
+              /* mode 4: 2 bit indices first, then 3 bit ones; mode 5: 2 bit colour indices, then 2 bit alpha indices */
+              unsigned idx[16], idx2[16];
+              for (int i = 0; i < 16; i++) {
+                  int is_anchor = (i == anchor[0] && sub[i] == 0) || (subs >= 2 && i == anchor[1] && sub[i] == 1) || (subs == 3 && i == anchor[2] && sub[i] == 2);
+                  unsigned n = ib - (is_anchor ? 1 : 0);
+                  idx[i] = nobc7_bits(b, pos, n); pos += n;
+              }
+              if (ib2) for (int i = 0; i < 16; i++) {
+                  unsigned n = ib2 - (i == 0 ? 1 : 0);
+                  idx2[i] = nobc7_bits(b, pos, n); pos += n;
+              }
+              for (int i = 0; i < 16; i++) {
+                  unsigned s = sub[i];
+                  const uint8_t *c0 = col[2 * s], *c1 = col[2 * s + 1];
+                  unsigned ci = idx[i], ai = idx[i], cbits = ib, abits = ib;
+                  if (mode == 4) {
+                      if (isel) { ci = idx2[i]; cbits = 3; ai = idx[i]; abits = 2; } else { ci = idx[i]; cbits = 2; ai = idx2[i]; abits = 3; }
+                  } else if (mode == 5) { ci = idx[i]; ai = idx2[i]; cbits = abits = 2; }
+                  const uint8_t *wc = cbits == 2 ? nobc7_w2 : cbits == 3 ? nobc7_w3 : nobc7_w4;
+                  const uint8_t *wa = abits == 2 ? nobc7_w2 : abits == 3 ? nobc7_w3 : nobc7_w4;
+                  uint8_t px[4];
+                  for (int ch = 0; ch < 3; ch++) px[ch] = (uint8_t)((c0[ch] * (64 - wc[ci]) + c1[ch] * wc[ci] + 32) >> 6);
+                  px[3] = ab ? (uint8_t)((c0[3] * (64 - wa[ai]) + c1[3] * wa[ai] + 32) >> 6) : 255;
+                  if (rot) { uint8_t t = px[3]; px[3] = px[rot - 1]; px[rot - 1] = t; }
+                  out[i][0] = px[0]; out[i][1] = px[1]; out[i][2] = px[2]; out[i][3] = px[3];
+              }
+          }
           /* CPU decoders for BC1/BC2/BC3/BC4/BC5 (unsigned). Self contained. */
           static inline void nobc_c565(uint16_t c, uint8_t *o) {
               unsigned r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
@@ -406,10 +609,10 @@ jobs:
              Decodes a w x h region of blocks (pitch = bytes per block row) into tightly packed texels.
              Texel size: 4, 4, 4, 1, 2. Returns 0 on success, -1 if the kind is not handled. */
           static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
-              int bpp = (kind <= 3) ? 4 : (kind == 4 ? 1 : 2);
+              int bpp = (kind <= 3 || kind == 6) ? 4 : (kind == 4 ? 1 : 2);
               int bsz = (kind == 1 || kind == 4) ? 8 : 16;
               uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
-              if (kind < 1 || kind > 5) return -1;
+              if (kind < 1 || kind > 6) return -1;
               for (uint32_t by = 0; by < bh; by++) {
                   for (uint32_t bx = 0; bx < bw; bx++) {
                       const uint8_t *b = src + (size_t)by * pitch + (size_t)bx * bsz;
@@ -426,6 +629,8 @@ jobs:
                           nobc_color_block(b + 8, px, 1);
                           nobc_chan_block(b, ch0);
                           for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
+                      } else if (kind == 6) {
+                          nobc7_block(b, px);
                       } else if (kind == 4) {
                           nobc_chan_block(b, ch0);
                       } else {
@@ -440,7 +645,7 @@ jobs:
                               if (x >= w) break;
                               uint8_t *d = dst + ((size_t)y * w + x) * bpp;
                               int k = j * 4 + i;
-                              if (kind <= 3) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
+                              if (kind <= 3 || kind == 6) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
                               else if (kind == 4) d[0] = ch0[k];
                               else { d[0] = ch0[k]; d[1] = ch1[k]; }
                           }
@@ -469,7 +674,7 @@ jobs:
               }
               return v;
           }
-          // 1..5: BC1..BC5 (decoded); 9: other BC formats (texture made uncompressed and left empty); 0: not a BC format
+          // 1..5: BC1..BC5, 6: BC7 (decoded); 9: other BC formats (texture made uncompressed and left empty); 0: not a BC format
           static int nobc_kind(MTLPixelFormat pf) {
               switch (pf) {
               case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC1_RGBA_sRGB: return 1;
@@ -479,7 +684,8 @@ jobs:
               case MTLPixelFormatBC5_RGUnorm: return 5;
               case MTLPixelFormatBC4_RSnorm: case MTLPixelFormatBC5_RGSnorm:
               case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat:
-              case MTLPixelFormatBC7_RGBAUnorm: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 9;
+              return 9;
+              case MTLPixelFormatBC7_RGBAUnorm: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 6;
               default: return 0;
               }
           }
@@ -503,8 +709,9 @@ jobs:
           static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
               if (!nobc_tex(t)) { tex_write_raw(t, face, lv, x, y, z, w, h, data, pitch); return; }
               int kind = nobc_kind(g_fmt[t->fmt].pf);
-              if (kind > 5 || !data || !w || !h) return;
-              int bpp = kind <= 3 ? 4 : kind == 4 ? 1 : 2;
+              if (kind == 9) { static int nobc_once; if (!nobc_once++) NSLog(@"[nobc] a BC6H or Snorm texture is left empty (not decoded on this GPU)"); return; }
+              if (kind > 6 || !data || !w || !h) return;
+              int bpp = (kind <= 3 || kind == 6) ? 4 : kind == 4 ? 1 : 2;
               uint8_t *tmp = (uint8_t *)calloc((size_t)w * h, (size_t)bpp);
               if (!tmp) return;
               nobc_decode_kind(kind, (const uint8_t *)data, pitch, w, h, tmp);
@@ -697,16 +904,6 @@ jobs:
                   zf.writestr('raw' + ARCH[0], raw); total += len(raw); say('raw patch cpk bytes:', len(raw))
               except Exception:
                   say('raw patch cpk failed'); say(traceback.format_exc())
-              # the game's UI fonts are loose Scaleform .gfx files in RomFS (not inside a CPK): dump them whole
-              LOOSE = ['/data/ui/flash/OTHER/fonts_family/%s/font.gfx' % l for l in ('eng', 'arae', 'user_font', 'rus', 'pol')]
-              LOOSE += ['/data/ui/flash/OTHER/checkfont/eng/checkfont.gfx', '/data/ui/flash/OTHER/net_font/net_font.gfx',
-                        '/data/ui/flash/OTHER/xcmn/xcmn_font.gfx', '/data/ui/flash/OTHER/xcmn/xcmn_font_endroll_arae.gfx']
-              for lp in LOOSE:
-                  try:
-                      raw = romfs.Path(img + lp).read_bytes()
-                      zf.writestr('loose' + lp, raw); total += len(raw); say('loose file ok:', lp, len(raw))
-                  except Exception:
-                      say('loose file failed:', lp); say(traceback.format_exc())
               for a in ARCH:
                   p = img + a
                   try:
@@ -728,18 +925,6 @@ jobs:
           say('files taken:', taken, 'bytes:', total)
           zf.close()
           CPK_EXPORT_EOF
-
-          cat > "$GLPATCH/thai_probe.py" <<'PROBE_PY_EOF'
-          import sys
-          sys.path.insert(0, sys.argv[3])
-          import thai_tools
-          n = 0
-          with open(sys.argv[2], 'w', encoding='utf-8', newline='\n') as f:
-              for k, crc, t in thai_tools.load_eng(sys.argv[1]):
-                  if thai_tools.translatable(t):
-                      f.write(f'{k}\tทดสอบ {t}\n'); n += 1
-          print('probe rows:', n)
-          PROBE_PY_EOF
 
           cat <<'EOF' > "$ENVF"
           DM_PROF_TEX_BC_CPU=1
@@ -782,9 +967,6 @@ jobs:
             ROMFS_ARGS=(--romfs separate)
           fi
 
-          # Extra packer options (the Thai font overlay is put here before run 2); empty until then
-          PACK_EXTRA=()
-
           # One packer run. Without --allow-other-metal first; retry with it only
           # when the Metal compiler check is what stopped the run.
           run_packer() {
@@ -795,7 +977,6 @@ jobs:
               -k "$KEYS" \
               -o "$out" \
               "${ROMFS_ARGS[@]}" \
-              ${PACK_EXTRA[@]+"${PACK_EXTRA[@]}"} \
               --env-file "$ENVF" 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
             rc=${PIPESTATUS[0]}
             if [[ "$rc" -ne 0 ]] && grep -q "Metal compiler is not the one the shaders were tested with" "$RUNNER_TEMP/packer_try.log"; then
@@ -805,7 +986,6 @@ jobs:
                 -k "$KEYS" \
                 -o "$out" \
                 "${ROMFS_ARGS[@]}" \
-                ${PACK_EXTRA[@]+"${PACK_EXTRA[@]}"} \
                 --env-file "$ENVF" \
                 --allow-other-metal 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
               rc=${PIPESTATUS[0]}
@@ -833,109 +1013,6 @@ jobs:
                 echo "RomFS.img not found for the CPK export" >> "$D/gl_capture_result.txt"
               fi
             fi
-          fi
-
-          # Thai translation + Thai font (experimental), put into a RomFS overlay that run 2/3 lay over the game.
-          # Never stops the build: every command runs with set +e and the overlay is used only for the parts that passed.
-          #   font : eng font.gfx -> + Thai glyphs                          -> overlay/data/ui/flash/OTHER/fonts_family/eng/font.gfx
-          #   text : eng messageInfo (dataRegion.cpk) -> th merge -> thai_shape -> msgtool import -> copy of patch/2/launch.cpk + that file
-          #          -> overlay/data/patch/2/launch.cpk  (the patch CPK already overrides the base CPK, as it does for arae)
-          if [[ "${APPLY_THAI:-false}" == "true" ]]; then
-            TT="$WORKSPACE/own_repo/translation"
-            TTF="$(ls "$TT"/Sarabun*.ttf 2>/dev/null | head -n 1)"
-            OVERLAY="$RUNNER_TEMP/rom_overlay"
-            FONT_REL="data/ui/flash/OTHER/fonts_family/eng/font.gfx"
-            MSG_REL="data/message/SWITCH/eng/messageInfo.bin.xfbin"
-            REPORT="$D/thai_check.txt"
-            IMG="$(find "$EXT" -maxdepth 2 -name RomFS.img 2>/dev/null | head -n 1)"
-            THAI_FONT_OK=0; THAI_TEXT_OK=0
-            : > "$REPORT"
-            set +e
-            rm -rf "$OVERLAY"; mkdir -p "$OVERLAY"
-            ls -la "$TT" >> "$REPORT" 2>&1
-
-            # ---- font ----
-            if [[ -f "$TT/thai_font.py" && -n "$TTF" && -n "$IMG" ]]; then
-              mkdir -p "$OVERLAY/$(dirname "$FONT_REL")"
-              python - "$IMG" "$FONT_REL" "$RUNNER_TEMP/font_eng_orig.gfx" > "$D/thai_font_extract.txt" 2>&1 <<'PYX'
-          import os, sys
-          sys.path[:0] = [os.path.join(os.getcwd(), 'dm/tools'), os.path.join(os.getcwd(), 'dm/gfx/tools')]
-          import romfs
-          img, rel, out = sys.argv[1:4]
-          data = romfs.Path(img + '/' + rel).read_bytes()
-          open(out, 'wb').write(data)
-          print('extracted', rel, len(data), 'bytes')
-          PYX
-              if [[ -s "$RUNNER_TEMP/font_eng_orig.gfx" ]] \
-                 && python "$TT/thai_font.py" roundtrip --gfx "$RUNNER_TEMP/font_eng_orig.gfx" > "$D/thai_font_roundtrip.txt" 2>&1 \
-                 && grep -q "whole file identical: True" "$D/thai_font_roundtrip.txt" \
-                 && python "$TT/thai_font.py" inject --gfx "$RUNNER_TEMP/font_eng_orig.gfx" --ttf "$TTF" \
-                      --out "$OVERLAY/$FONT_REL" > "$D/thai_font_inject.txt" 2>&1 \
-                 && python "$TT/thai_font.py" info --gfx "$OVERLAY/$FONT_REL" >> "$D/thai_font_inject.txt" 2>&1; then
-                THAI_FONT_OK=1
-                python "$TT/thai_font.py" preview --gfx "$OVERLAY/$FONT_REL" \
-                  --text "สวัสดีครับ ป้า ฝ๊ ฟ่ ปี่ น้ำ ผู้ชาย" --out "$D/thai_preview.png" --px 64 >> "$D/thai_font_inject.txt" 2>&1
-              fi
-            fi
-            [[ "$THAI_FONT_OK" -eq 0 ]] && rm -rf "$OVERLAY/data/ui"
-
-            # ---- text ----
-            TW="$RUNNER_TEMP/thai_work"; rm -rf "$TW"; mkdir -p "$TW"
-            if [[ -f "$TT/thai_tools.py" && -f "$TT/msgtool.py" && -f "$TT/thai_shape.py" && -f "$TT/cpk_build.py" && -n "$IMG" ]] && ls "$TT"/th_*.tsv > /dev/null 2>&1; then
-              python - "$IMG" "$MSG_REL" "$TW/eng.xfbin" "$TW/patch_orig.cpk" > "$D/thai_text_extract.txt" 2>&1 <<'PYX2'
-          import os, sys
-          sys.path[:0] = [os.path.join(os.getcwd(), 'dm/tools'), os.path.join(os.getcwd(), 'dm/gfx/tools')]
-          import romfs, cpk
-          img, want, out_eng, out_patch = sys.argv[1:5]
-          p = img + '/data/launch/dataRegion.cpk'
-          nm = lambda e: str(e[0] if isinstance(e, (tuple, list)) else e)
-          ent = [e for e in cpk.files(p) if nm(e) == want]
-          assert len(ent) == 1, 'eng messageInfo not found in dataRegion.cpk: %d' % len(ent)
-          data = cpk.read(p, ent[0])
-          assert data[:4] == b'NUCC', 'not an xfbin: %r' % data[:8]
-          open(out_eng, 'wb').write(data)
-          open(out_patch, 'wb').write(romfs.Path(img + '/data/patch/2/launch.cpk').read_bytes())
-          print('eng messageInfo', len(data), 'bytes; patch cpk saved')
-          PYX2
-              if [[ -s "$TW/eng.xfbin" && -s "$TW/patch_orig.cpk" ]] \
-                 && python "$TT/msgtool.py" export "$TW/eng.xfbin" "$TW/eng_text.tsv" >> "$REPORT" 2>&1 \
-                 && { [[ "${THAI_PROBE:-false}" != "true" ]] || python "$GLPATCH/thai_probe.py" "$TW/eng_text.tsv" "$TW/th_probe.tsv" "$TT" >> "$REPORT" 2>&1; } \
-                 && python "$TT/thai_tools.py" check "$TW/eng_text.tsv" "$TT"/th_*.tsv $([[ "${THAI_PROBE:-false}" == "true" ]] && echo "$TW/th_probe.tsv") >> "$REPORT" 2>&1 \
-                 && python "$TT/thai_tools.py" merge "$TW/eng_text.tsv" "$TW/th_full.tsv" "$TT"/th_*.tsv $([[ "${THAI_PROBE:-false}" == "true" ]] && echo "$TW/th_probe.tsv") >> "$REPORT" 2>&1 \
-                 && python "$TT/thai_shape.py" "$TW/th_full.tsv" "$TW/th_shaped.tsv" >> "$REPORT" 2>&1 \
-                 && python "$TT/msgtool.py" import "$TW/eng.xfbin" "$TW/th_shaped.tsv" "$TW/th.xfbin" >> "$REPORT" 2>&1 \
-                 && python "$TT/cpk_build.py" "$TW/patch_orig.cpk" "$TW/launch_th.cpk" "$MSG_REL" "$TW/th.xfbin" >> "$REPORT" 2>&1; then
-                # read the new CPK back with the packer's own CPK reader before it is used
-                python - "$TW/launch_th.cpk" "$MSG_REL" "$TW/th.xfbin" > "$D/thai_cpk_verify.txt" 2>&1 <<'PYX3'
-          import os, sys
-          sys.path[:0] = [os.path.join(os.getcwd(), 'dm/gfx/tools')]
-          import cpk
-          p, want, ref = sys.argv[1:4]
-          nm = lambda e: str(e[0] if isinstance(e, (tuple, list)) else e)
-          ents = list(cpk.files(p))
-          print('entries:', len(ents))
-          mine = [e for e in ents if nm(e) == want]
-          assert len(mine) == 1 and cpk.read(p, mine[0]) == open(ref, 'rb').read(), 'new entry does not read back'
-          for e in ents: cpk.read(p, e)
-          print('all entries read back: ok')
-          PYX3
-                if grep -q "all entries read back: ok" "$D/thai_cpk_verify.txt"; then
-                  mkdir -p "$OVERLAY/data/patch/2"
-                  cp "$TW/launch_th.cpk" "$OVERLAY/data/patch/2/launch.cpk"
-                  THAI_TEXT_OK=1
-                fi
-              fi
-            else
-              echo "text step skipped: need translation/ thai_tools.py msgtool.py thai_shape.py cpk_build.py th_*.tsv" >> "$REPORT"
-            fi
-            rm -rf "$TW"
-            set -e
-
-            cat "$REPORT" | head -n 80
-            if [[ "$THAI_FONT_OK" -eq 1 || "$THAI_TEXT_OK" -eq 1 ]]; then
-              PACK_EXTRA=(--romfs-overlay "$OVERLAY")
-            fi
-            echo "Thai overlay: font=$THAI_FONT_OK text=$THAI_TEXT_OK (1 = in the overlay for run 2/3; see thai_check.txt, thai_font_*.txt, thai_cpk_verify.txt)" >> "$D/gl_capture_result.txt"
           fi
 
           # Collect the GLSL files captured on the iPhone (zip in the repo root,
@@ -1147,5 +1224,4 @@ jobs:
             "$RUNNER_TEMP/GameFiles" \
             "$RUNNER_TEMP/gl_cap_in" \
             "$RUNNER_TEMP/glpatch" \
-            "$RUNNER_TEMP/rom_overlay" \
             "$RUNNER_TEMP/release-files"
