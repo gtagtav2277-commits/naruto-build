@@ -312,7 +312,6 @@ jobs:
         env:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
-          LOW_MEMORY_MODE: "true"
           EXTRA_ENV: ${{ inputs.extra_env }}
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
@@ -913,27 +912,22 @@ jobs:
           zf.close()
           CPK_EXPORT_EOF
 
+          # iPhone 13 / A15 profile: BC CPU fallback, FPS display, 30 FPS target.
+          # Do not bake a fixed operation mode or disable upscaling: leave in-game
+          # graphics/resolution controls available where the port exposes them.
           cat <<'EOF' > "$ENVF"
           DM_PROF_TEX_BC_CPU=1
           DM_SHOW_FPS=1
           EOF
 
-          if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
-            cat <<'EOF' >> "$ENVF"
-          DM_OPMODE=0
-          DM_PRESENT_UPSCALE=off
-          DM_FPS_TARGET=30
-          EOF
-          fi
-
           if [[ -n "${EXTRA_ENV:-}" ]]; then
             echo "$EXTRA_ENV" | tr ';' '\n' \
               | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
               | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' \
-              | grep -v '^DM_FPS_TARGET=' >> "$ENVF" || true
+              | grep -vE '^DM_FPS_TARGET=' >> "$ENVF" || true
           fi
 
-          # Enforce the 30 FPS target last so an optional extra_env value cannot override it.
+          # Enforce the 30 FPS target; EXTRA_ENV cannot override it.
           echo 'DM_FPS_TARGET=30' >> "$ENVF"
 
           echo "--- env baked into the app ---"
@@ -1154,11 +1148,10 @@ jobs:
           ls -la "$D"
           exit 0
 
-      - name: Publish NxNative.ipa and one separate RomFS.img
+      - name: Publish NxNative.ipa only
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH_ROMFS: "true"
         shell: bash
         run: |
           set -euo pipefail
@@ -1171,35 +1164,13 @@ jobs:
           fi
           cp "$RUNNER_TEMP/NxNative.ipa" "$OUT/NxNative.ipa"
 
-          if [[ "${PUBLISH_ROMFS:-false}" == "true" ]]; then
-            ROMFS="$(find "$RUNNER_TEMP" \
-              -path "$OUT" -prune -o \
-              -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1)"
-            if [[ -z "$ROMFS" ]]; then
-              echo "::error::Separate RomFS.img was not found. Check the build output and RomFS search diagnostics."
-              exit 1
-            fi
-
-            RSIZE="$(wc -c < "$ROMFS" | tr -d ' ')"
-            echo "RomFS.img size: $RSIZE bytes"
-            if [[ "$RSIZE" -gt 2000000000 ]]; then
-              echo "::error::RomFS.img is larger than 2,000,000,000 bytes. GitHub Releases cannot accept it as one asset; it will not be split because you requested one single file."
-              exit 1
-            fi
-            cp "$ROMFS" "$OUT/RomFS.img"
-          fi
-
           echo "Files to publish:"
           ls -lh "$OUT"
           TAG="build-${GITHUB_RUN_NUMBER}"
-          ASSETS=("$OUT/NxNative.ipa")
-          if [[ "${PUBLISH_ROMFS:-false}" == "true" ]]; then
-            ASSETS+=("$OUT/RomFS.img")
-          fi
-          gh release create "$TAG" "${ASSETS[@]}" \
+          gh release create "$TAG" "$OUT/NxNative.ipa" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "NxNative Naruto Storm 4 - Build ${GITHUB_RUN_NUMBER}" \
-            --notes "iPhone 13 build. 30 FPS target enabled. Separate RomFS image is included as a single file when enabled."
+            --title "NxNative Naruto Storm 4 - iPhone 13 - Build ${GITHUB_RUN_NUMBER}" \
+            --notes "iPhone 13 / A15 BC fallback build. 30 FPS target enabled. Only NxNative.ipa is published. In-game graphics settings are not force-locked by this workflow."
 
       - name: Clean up downloaded files and keys
         if: always()
