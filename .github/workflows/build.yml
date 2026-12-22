@@ -1,1 +1,1656 @@
-11
+name: NxNative - Naruto x Boruto Connections (iPhone 13)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Choose the target device and texture support path"
+        required: true
+        type: choice
+        default: "iPhone 15 or older (BC fallback)"
+        options:
+          - "iPhone 15 or older (BC fallback)"
+          - "iPhone 15 Pro/Pro Max or newer (standard)"
+      profile_id:
+        description: "Game title ID (16 hex characters)"
+        required: false
+        type: string
+        default: "0100FA10190A0000"
+      low_memory_mode:
+        description: "true = lock handheld mode, no upscale and 30 fps into the app (safest for 4 GB of RAM). false = bake none of them, so resolution and fps can be changed in the app"
+        required: true
+        type: choice
+        default: "true"
+        options:
+          - "true"
+          - "false"
+      use_captured_gl_shaders:
+        description: "Connections also draws with OpenGL (UI, text, some world parts). Use the GLSL files in gl_capture_connections.zip in the repo root (a zip with .vert/.frag files, the folder name inside does not matter)"
+        required: true
+        type: boolean
+        default: true
+      patch_gl_bc:
+        description: "Patch the GL texture code (A15 and older decode BC1-BC5 and BC7 on the CPU instead of leaving the texture empty)"
+        required: true
+        type: boolean
+        default: true
+      use_glslc_play:
+        description: "NVN shaders the game compiled while it was played on the iPhone (DM_GLSLC_CAPTURE): glslc_play_connections.zip in this repo, passed to the packer with --glslc-play for a second build. No file = nothing happens"
+        required: true
+        type: boolean
+        default: true
+      capture_shaders:
+        description: "Bake DM_GL_CAPTURE=gl_capture into the app (saves new GLSL shaders on the phone while you play; the relative folder cannot be written on iOS, so leave it off unless you set a full path in extra_env)"
+        required: true
+        type: boolean
+        default: false
+      export_text_fonts:
+        description: "Read RomFS.img and publish NxNative-TextFont.zip (UI .gfx files, fonts, Scaleform shader cache, text-like files from the CPKs) and cpk_listing.tsv (every file in the CPKs) in the diagnostics"
+        required: true
+        type: boolean
+        default: false
+      ipa_only:
+        description: "Upload only the IPA (skip the RomFS file, which is about 15 GB)"
+        required: true
+        type: boolean
+        default: false
+      naruto_ui_theme:
+        description: "Black and orange touch buttons, with Naruto icons (shuriken, kunai, spiral, flame) on A/B/X/Y"
+        required: true
+        type: boolean
+        default: true
+      diagnostics_only:
+        description: "Only collect tool diagnostics (no game download, no IPA build). Fast: use it to read how the DM_ settings work in the source"
+        required: true
+        type: boolean
+        default: false
+      extra_env:
+        description: "Optional extra DM_ settings baked into the app, separated by semicolons (example: DM_PSO_PREBUILD=0;DM_FPS_TARGET=30)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout BC fallback version
+        if: inputs.device == 'iPhone 15 or older (BC fallback)'
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+
+      - name: Checkout standard nxnative version
+        if: inputs.device == 'iPhone 15 Pro/Pro Max or newer (standard)'
+        uses: actions/checkout@v4
+        with:
+          repository: LNPANDY/NX2Apple
+
+      - name: Checkout this repository (for the captured shader files)
+        uses: actions/checkout@v4
+        with:
+          path: own_repo
+
+      - name: Select the newest Xcode 27 available
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          BEST="$(ls -d /Applications/Xcode*27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$BEST" ]]; then
+            echo "Selecting $BEST"
+            sudo xcode-select -s "$BEST/Contents/Developer"
+            echo "DEVELOPER_DIR=$BEST/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            echo "No Xcode 27 found beside the default; keeping the default."
+          fi
+          xcodebuild -version
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross glslang unar
+          brew install sevenzip || true
+          xcodebuild -downloadComponent MetalToolchain || true
+          xcrun metal --version || true
+          python -m pip install --upgrade pip
+          python -m pip install \
+            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
+
+      - name: Add NS4 one-device license gate to the iOS launcher
+        if: ${{ !inputs.diagnostics_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          LAUNCHER="dm/ios/Sources/Launcher.swift"
+          if [[ ! -f "$LAUNCHER" ]]; then
+            echo "::error::Expected iOS launcher source not found: $LAUNCHER"
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/ns4_license_gate.swift" <<'NS4_LICENSE_SWIFT_EOF'
+          // NS4 License gate: fail closed; the API must approve this key/device pair before the game launcher appears.
+          private enum NS4LicenseStore {
+              static let service = Bundle.main.bundleIdentifier ?? "ns4-license"
+
+              static func read(_ account: String) -> String? {
+                  let q: [String: Any] = [
+                      kSecClass as String: kSecClassGenericPassword,
+                      kSecAttrService as String: service,
+                      kSecAttrAccount as String: account,
+                      kSecReturnData as String: true,
+                      kSecMatchLimit as String: kSecMatchLimitOne
+                  ]
+                  var item: CFTypeRef?
+                  guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+                        let data = item as? Data else { return nil }
+                  return String(data: data, encoding: .utf8)
+              }
+
+              static func write(_ value: String, account: String) {
+                  let q: [String: Any] = [
+                      kSecClass as String: kSecClassGenericPassword,
+                      kSecAttrService as String: service,
+                      kSecAttrAccount as String: account
+                  ]
+                  SecItemDelete(q as CFDictionary)
+                  var item = q
+                  item[kSecValueData as String] = Data(value.utf8)
+                  item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                  SecItemAdd(item as CFDictionary, nil)
+              }
+
+              static func remove(_ account: String) {
+                  SecItemDelete([
+                      kSecClass as String: kSecClassGenericPassword,
+                      kSecAttrService as String: service,
+                      kSecAttrAccount as String: account
+                  ] as CFDictionary)
+              }
+
+              static var deviceID: String {
+                  if let saved = read("device_id"), !saved.isEmpty { return saved }
+                  let created = UUID().uuidString
+                  write(created, account: "device_id")
+                  return created
+              }
+          }
+
+          private struct NS4LicenseGateView<Content: View>: View {
+              let content: () -> Content
+              init(@ViewBuilder content: @escaping () -> Content) { self.content = content }
+              @State private var key = ""
+              @State private var verified = false
+              @State private var busy = false
+              @State private var checked = false
+              @State private var message = "กำลังตรวจสอบสิทธิ์การใช้งาน…"
+
+              private let endpoint = URL(string: "https://ns4-license.freerov2277.workers.dev")!
+
+              var body: some View {
+                  Group {
+                      if verified {
+                          content()
+                      } else {
+                          VStack(spacing: 18) {
+                              Spacer()
+                              Image(systemName: "lock.shield.fill")
+                                  .font(.system(size: 54))
+                                  .foregroundStyle(.orange)
+                              Text("NARUTO STORM 4")
+                                  .font(.system(.largeTitle, design: .rounded).bold())
+                              Text("LICENSE ACTIVATION")
+                                  .font(.headline)
+                                  .foregroundStyle(.secondary)
+                              Text("กรอก License Key เพื่อเปิดใช้งานเกมบนอุปกรณ์นี้")
+                                  .multilineTextAlignment(.center)
+                                  .foregroundStyle(.secondary)
+                              TextField("กรอก License Key", text: $key)
+                                  .textInputAutocapitalization(.characters)
+                                  .autocorrectionDisabled()
+                                  .font(.system(.body, design: .monospaced))
+                                  .padding(14)
+                                  .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                  .frame(maxWidth: 420)
+                              Button(action: { Task { await activate() } }) {
+                                  HStack {
+                                      if busy { ProgressView().tint(.white) }
+                                      Text(busy ? "กำลังตรวจสอบ…" : "เปิดใช้งาน")
+                                          .fontWeight(.semibold)
+                                  }
+                                  .frame(maxWidth: 420)
+                                  .padding(.vertical, 14)
+                              }
+                              .buttonStyle(.borderedProminent)
+                              .tint(.orange)
+                              .disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                              Text(message)
+                                  .font(.footnote)
+                                  .foregroundStyle(.secondary)
+                                  .multilineTextAlignment(.center)
+                                  .frame(maxWidth: 440)
+                              if checked {
+                                  Button("ลองตรวจสอบอีกครั้ง") { Task { await restore() } }
+                                      .font(.footnote)
+                              }
+                              Spacer()
+                              Text("One license · One device")
+                                  .font(.caption2)
+                                  .foregroundStyle(.tertiary)
+                          }
+                          .padding(28)
+                          .frame(maxWidth: .infinity, maxHeight: .infinity)
+                          .background(Color(red: 0.055, green: 0.055, blue: 0.07).ignoresSafeArea())
+                          .preferredColorScheme(.dark)
+                      }
+                  }
+                  .task { await restore() }
+              }
+
+              private func request(path: String, license: String) async throws -> Bool {
+                  var req = URLRequest(url: endpoint.appendingPathComponent(path))
+                  req.httpMethod = "POST"
+                  req.timeoutInterval = 20
+                  req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                  req.httpBody = try JSONSerialization.data(withJSONObject: [
+                      "key": license,
+                      "device_id": NS4LicenseStore.deviceID
+                  ])
+                  let (data, response) = try await URLSession.shared.data(for: req)
+                  guard let http = response as? HTTPURLResponse else {
+                      throw URLError(.badServerResponse)
+                  }
+                  guard (200..<300).contains(http.statusCode) else {
+                      if (400..<500).contains(http.statusCode) { return false }
+                      throw URLError(.badServerResponse)
+                  }
+                  guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                      throw URLError(.cannotParseResponse)
+                  }
+                  for field in ["ok", "success", "valid", "activated", "authorized"] {
+                      if let value = obj[field] as? Bool { return value }
+                  }
+                  if let status = obj["status"] as? String {
+                      return ["ok", "active", "valid", "activated"].contains(status.lowercased())
+                  }
+                  return false
+              }
+
+              @MainActor
+              private func restore() async {
+                  guard !busy else { return }
+                  checked = false
+                  guard let saved = NS4LicenseStore.read("license_key"), !saved.isEmpty else {
+                      message = "ยังไม่ได้เปิดใช้งาน กรุณากรอกคีย์"
+                      return
+                  }
+                  checked = true
+                  busy = true
+                  defer { busy = false }
+                  do {
+                      if try await request(path: "verify", license: saved) {
+                          verified = true
+                          message = "ยืนยันสิทธิ์แล้ว"
+                      } else {
+                          NS4LicenseStore.remove("license_key")
+                          checked = false
+                          key = ""
+                          message = "คีย์นี้ไม่ผ่านการตรวจสอบ หรือไม่ได้ผูกกับอุปกรณ์นี้"
+                      }
+                  } catch {
+                      message = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองอีกครั้ง"
+                  }
+              }
+
+              @MainActor
+              private func activate() async {
+                  guard !busy else { return }
+                  let clean = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                  guard !clean.isEmpty else { return }
+                  busy = true
+                  message = "กำลังเปิดใช้งานคีย์…"
+                  defer { busy = false }
+                  do {
+                      if try await request(path: "activate", license: clean) {
+                          NS4LicenseStore.write(clean, account: "license_key")
+                          verified = true
+                          message = "เปิดใช้งานสำเร็จ"
+                      } else {
+                          message = "คีย์ไม่ถูกต้อง ถูกใช้กับอุปกรณ์อื่น หรือถูกระงับ"
+                      }
+                  } catch {
+                      message = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองอีกครั้ง"
+                  }
+              }
+          }
+          NS4_LICENSE_SWIFT_EOF
+
+          python - "$LAUNCHER" "$RUNNER_TEMP/ns4_license_gate.swift" <<'PY'
+          from pathlib import Path
+          import sys
+
+          target = Path(sys.argv[1])
+          addition = Path(sys.argv[2]).read_text()
+          source = target.read_text()
+          if "NS4LicenseGateView" in source:
+              print("NS4 license gate already present; no duplicate patch.")
+              raise SystemExit(0)
+
+          import_anchor = "import os\n"
+          if source.count(import_anchor) != 1:
+              raise SystemExit("Could not find the unique import anchor in Launcher.swift")
+          source = source.replace(import_anchor, import_anchor + "import Security\n", 1)
+
+          view_anchor = "private struct LauncherView: View {"
+          if source.count(view_anchor) != 1:
+              raise SystemExit("Could not find the unique LauncherView declaration")
+          source = source.replace(view_anchor, addition + "\n" + view_anchor, 1)
+
+          # Do not allow DM_LAUNCHER=0 to skip the license gate.
+          bypass = '    if ProcessInfo.processInfo.environment["DM_LAUNCHER"] == "0" { fputs("launcher: off (DM_LAUNCHER=0)\\n", stderr); model.apply(persist: false); return false }\n'
+          if source.count(bypass) != 1:
+              raise SystemExit("Could not find the DM_LAUNCHER bypass to secure")
+          source = source.replace(bypass, "", 1)
+
+          old = "    let view = LauncherView(m: model) {\n"
+          new = "    let view = NS4LicenseGateView { LauncherView(m: model) {\n"
+          if source.count(old) != 1:
+              raise SystemExit("Could not find the unique launcher construction point")
+          source = source.replace(old, new, 1)
+
+          close_anchor = "        h.dismiss(animated: false) { done() }\n    }\n    let h = DmHostingController(rootView: view)"
+          close_replacement = "        h.dismiss(animated: false) { done() }\n    } }\n    let h = DmHostingController(rootView: view)"
+          if source.count(close_anchor) != 1:
+              raise SystemExit("Could not find the unique launcher closure end")
+          source = source.replace(close_anchor, close_replacement, 1)
+
+          target.write_text(source)
+          print("NS4 license gate patched into Launcher.swift; DM_LAUNCHER bypass removed.")
+          PY
+
+      - name: Record build script options, tool versions and how the key DM_ settings work
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" -not -path './own_repo/*' | head -n 1 || true)"
+          echo "build script: $BUILD_SCRIPT" | tee "$D/build_script.txt"
+          if [[ -n "$BUILD_SCRIPT" ]]; then
+            python "$BUILD_SCRIPT" --help > "$D/build_help.txt" 2>&1 || true
+          fi
+          git log -1 --format='%H %cd' > "$D/source_commit.txt" 2>&1 || true
+          { xcodebuild -version; xcrun metal --version; } > "$D/tools.txt" 2>&1 || true
+          cat "$D/tools.txt"
+          ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
+          cat "$D/own_repo_listing.txt"
+
+          # Where the app and the packer read the shader capture settings (the value and the folder the iPhone saves to),
+          # and every DM_ setting the sources know: lines only, no whole files
+          grep -rn -I -i -E 'DM_GLSLC_CAPTURE|glslc-play|glslc_play' dm scripts docs README.md 2>/dev/null | cut -c1-400 | head -n 400 > "$D/glslc_capture_refs.txt" || true
+          grep -rn -I -i -E 'scaleform|GFxShaders' dm scripts docs 2>/dev/null | cut -c1-300 | head -n 300 > "$D/scaleform_refs.txt" || true
+          grep -rn -I -E 'not in the shader map' dm scripts docs 2>/dev/null | cut -c1-300 | head -n 100 > "$D/shader_map_miss_refs.txt" || true
+          grep -rhoI -E 'DM_[A-Z0-9_]+' dm scripts --include='*.m' --include='*.mm' --include='*.swift' --include='*.h' --include='*.c' --include='*.cpp' --include='*.py' 2>/dev/null | sort -u | head -n 2500 > "$D/dm_env_names.txt" || true
+          ls docs docs/agents docs/reference 2>/dev/null > "$D/docs_listing.txt" || true
+          for f in docs/agents/symptoms.md docs/reference/shaders.md; do
+            if [[ -f "$f" ]]; then head -c 300000 "$f" > "$D/$(basename "$f")" || true; fi
+          done
+
+          # How the key settings work (with the lines around each use): BC to ASTC, where the iPhone saves captured shaders, the missing shader dump
+          grep -rn -I -B3 -A12 -E 'DM_NO_BC_ASTC|DM_GLSLC_CAPTURE|DM_NVN_SHDUMP|DM_NVN_BC_ALIAS|DM_TEST_NO_BC' dm scripts docs README.md \
+            --include='*.m' --include='*.mm' --include='*.c' --include='*.h' --include='*.py' --include='*.md' --include='*.swift' 2>/dev/null \
+            | grep -v '/tests/' | cut -c1-400 | head -n 2500 > "$D/key_env_context.txt" || true
+          # Rendering switches that could matter for black sky / ground / shadows, with the lines around each use, and the graphics guide itself
+          grep -rn -I -B2 -A10 -E 'DM_NVN_RT_CONTINUE|DM_NVN_ROP_F16|DM_NVN_ROP_ROUND|DM_NVN_LAZY_CLEAR|DM_NVN_DEPTHOVR|DM_NVN_FB_DEPTH|DM_NVN_BLEND_ZERO|DM_NVN_CLEARLOG|DM_PSO_HYBRID|DM_NVN_ALIAS_SCOPE|DM_NVN_DEPTH_BOUNDS|DM_PRIM_MESH_TASKS' dm scripts docs README.md \
+            --include='*.m' --include='*.mm' --include='*.c' --include='*.h' --include='*.py' --include='*.md' 2>/dev/null \
+            | grep -v '/tests/' | cut -c1-500 | head -n 3000 > "$D/render_switches_context.txt" || true
+          for f in docs/agents/04-graphics.md dm/gfx/README.md; do
+            if [[ -f "$f" ]]; then head -c 400000 "$f" > "$D/$(echo "$f" | tr '/' '_')" || true; fi
+          done
+          # The same settings as the docs describe them, and the iOS side (Documents folder, env.txt)
+          grep -rn -I -i -E 'env\.txt|Documents' dm/ios scripts --include='*.m' --include='*.swift' --include='*.py' 2>/dev/null | cut -c1-300 | head -n 300 > "$D/ios_documents_refs.txt" || true
+          grep -rn -I -i -E 'NO_BC|BC texture|supportsBCTextureCompression|ASTC' dm --include='*.m' --include='*.c' --include='*.h' --include='*.py' 2>/dev/null | grep -v '/tests/' | cut -c1-300 | head -n 400 > "$D/bc_astc_refs.txt" || true
+
+      - name: Download game files and keys
+        if: ${{ !inputs.diagnostics_only }}
+        env:
+          GAME_URL: ${{ secrets.GAME_URL }}
+          GAME_URL2: ${{ secrets.GAME_URL2 }}
+          GAME_URL3: ${{ secrets.GAME_URL3 }}
+          UPDATE_URL: ${{ secrets.UPDATE_URL }}
+          DLC_URL: ${{ secrets.DLC_URL }}
+          KEYS_URL: ${{ secrets.KEYS_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          mkdir -p "$WORK"
+
+          # download_file URL OUTPUT
+          #   OUTPUT ending in "/" = save into that folder under the name Google Drive gives the file
+          #   (needed for the RAR parts: unar finds the next part by its name)
+          download_file() {
+            local url="$1"
+            local output="$2"
+            local file_id
+
+            if [[ -z "${url:-}" ]]; then
+              echo "::error::A required download URL is empty."
+              exit 1
+            fi
+
+            file_id="$(python - "$url" <<'PY'
+          import re
+          import sys
+          from urllib.parse import urlparse, parse_qs
+
+          url = sys.argv[1].strip()
+          parsed = urlparse(url)
+          query = parse_qs(parsed.query)
+          file_id = None
+
+          if parsed.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              match = re.search(r"/file/d/([^/]+)", parsed.path)
+              if match:
+                  file_id = match.group(1)
+              elif query.get("id"):
+                  file_id = query["id"][0]
+
+          if not file_id and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              file_id = url
+
+          if not file_id:
+              raise SystemExit("Could not extract a Google Drive file ID.")
+
+          print(file_id)
+          PY
+          )"
+
+            echo "Downloading to $output ..."
+            gdown "$file_id" -O "$output"
+
+            if [[ "$output" != */ && ! -s "$output" ]]; then
+              echo "::error::Downloaded file is empty."
+              exit 1
+            fi
+          }
+
+          # The game: RAR part 1 (GAME_URL), part 2 (GAME_URL2), part 3 (GAME_URL3)
+          mkdir -p "$WORK/game_parts"
+          download_file "$GAME_URL" "$WORK/game_parts/"
+          if [[ -n "${GAME_URL2:-}" ]]; then
+            download_file "$GAME_URL2" "$WORK/game_parts/"
+          fi
+          if [[ -n "${GAME_URL3:-}" ]]; then
+            download_file "$GAME_URL3" "$WORK/game_parts/"
+          fi
+          ls -la "$WORK/game_parts"
+
+          download_file "$KEYS_URL" "$WORK/prod.keys"
+
+          if [[ -n "${UPDATE_URL:-}" ]]; then
+            download_file "$UPDATE_URL" "$WORK/update.download"
+          fi
+
+          if [[ -n "${DLC_URL:-}" ]]; then
+            download_file "$DLC_URL" "$WORK/dlc.download"
+          fi
+
+          chmod 600 "$WORK/prod.keys"
+          df -h "$RUNNER_TEMP" || true
+
+      - name: Extract archives and prepare Game Packages (move, not copy)
+        if: ${{ !inputs.diagnostics_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nxnative"
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          mkdir -p "$GAME_DIR"
+
+          python - "$WORK" "$GAME_DIR" <<'PY'
+          import re
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          game_dir = Path(sys.argv[2])
+          package_extensions = {".nsp", ".xci", ".nsz", ".xcz"}
+          archive_signatures = (
+              b"Rar!\x1a\x07\x00",
+              b"Rar!\x1a\x07\x01\x00",
+              b"PK\x03\x04",
+              b"PK\x05\x06",
+              b"PK\x07\x08",
+              b"7z\xbc\xaf\x27\x1c",
+          )
+
+          def detect_package_type(path):
+              with path.open("rb") as f:
+                  header = f.read(0x110)
+              if header[:4] == b"PFS0":
+                  return ".nsp"
+              if header[:4] == b"HEAD" or header[0x100:0x104] == b"HEAD":
+                  return ".xci"
+              return None
+
+          def add_package(source, label):
+              target = game_dir / source.name
+              if target.exists():
+                  return
+              shutil.move(str(source), str(target))
+              print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          def extract(first, out):
+              # unar first; 7-Zip as a fallback (it also reads RAR5 multi-part sets)
+              try:
+                  subprocess.run(["unar", "-o", str(out), str(first)], check=True)
+              except subprocess.CalledProcessError:
+                  print("unar failed; trying 7-Zip")
+                  sevenz = shutil.which("7zz") or shutil.which("7z")
+                  if not sevenz:
+                      raise
+                  subprocess.run([sevenz, "x", "-y", f"-o{out}", str(first)], check=True)
+
+          def process_game_parts():
+              parts_dir = work / "game_parts"
+              files = sorted(p for p in parts_dir.iterdir() if p.is_file()) if parts_dir.exists() else []
+              if not files:
+                  raise SystemExit("No game files were downloaded.")
+              print("game parts:", [f"{p.name} ({p.stat().st_size:,})" for p in files])
+              first = next((p for p in files if re.search(r"\.part0*1\.rar$", p.name, re.I)), None)
+              if first is None:
+                  first = next((p for p in files if re.search(r"\.(7z\.0*1|001)$", p.name, re.I)), None)
+              if first is None:
+                  first = next((p for p in files if p.suffix.lower() == ".rar"), None)   # old style: game.rar + game.r00
+              if first is None:
+                  first = files[0]
+              with first.open("rb") as f:
+                  signature = f.read(0x110)
+              if any(signature.startswith(magic) for magic in archive_signatures):
+                  extract_dir = work / "extracted-game"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  extract(first, extract_dir)
+                  shutil.rmtree(parts_dir)   # give the disk space of the RAR parts back at once
+                  for p in sorted(extract_dir.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in package_extensions:
+                          add_package(p, "game")
+              else:
+                  ext = detect_package_type(first) or ".nsp"
+                  target = game_dir / f"game{ext}"
+                  shutil.move(str(first), str(target))
+                  print(f"Added game: {target.name} ({target.stat().st_size:,} bytes)")
+
+          def process_download(label):
+              source = work / f"{label}.download"
+              if not source.exists():
+                  return
+              with source.open("rb") as f:
+                  signature = f.read(0x110)
+              is_archive = any(signature.startswith(magic) for magic in archive_signatures)
+
+              if is_archive:
+                  extract_dir = work / f"extracted-{label}"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  extract(source, extract_dir)
+                  source.unlink()
+                  for p in sorted(extract_dir.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in package_extensions:
+                          add_package(p, label)
+              else:
+                  ext = detect_package_type(source) or ".nsp"
+                  target = game_dir / f"{label}{ext}"
+                  shutil.move(str(source), str(target))
+                  print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
+
+          process_game_parts()
+          process_download("update")
+          process_download("dlc")
+          PY
+
+          df -h "$RUNNER_TEMP" || true
+          ls -la "$GAME_DIR"
+
+      - name: Build unsigned IPA for iPhone 13 (separate RomFS, run-time shader capture)
+        if: ${{ !inputs.diagnostics_only }}
+        env:
+          DM_GAME: ${{ inputs.profile_id }}
+          DM_COPY_ROMFS: "NO"
+          LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
+          EXTRA_ENV: ${{ inputs.extra_env }}
+          NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
+          USE_GLSLC: ${{ inputs.use_glslc_play }}
+          EXPORT_TF: ${{ inputs.export_text_fonts }}
+          CAPTURE_SHADERS: ${{ inputs.capture_shaders }}
+          USE_CAP: ${{ inputs.use_captured_gl_shaders }}
+          PATCH_GL: ${{ inputs.patch_gl_bc }}
+          INPUT_DEVICE: ${{ inputs.device }}
+          WORKSPACE: ${{ github.workspace }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/GameFiles"
+          OUTPUT="$RUNNER_TEMP/NxNative.ipa"
+          KEYS="$RUNNER_TEMP/nxnative/prod.keys"
+          ENVF="$RUNNER_TEMP/bc.env"
+          D="$RUNNER_TEMP/diag"
+          GLPATCH="$RUNNER_TEMP/glpatch"
+          mkdir -p "$D" "$GLPATCH"
+
+          # Files of the GL texture patch (applied only before run 2)
+          cat > "$GLPATCH/nobc_core.h" <<'NOBC_CORE_EOF'
+          /* BC7 (unsigned RGBA) CPU decoder. Self contained; the partition tables are the standard BC7 ones. */
+          static const uint8_t nobc7_p2[64][16] = {
+              {0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1},
+              {0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,1},
+              {0,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1},
+              {0,0,0,1,0,0,1,1,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,1,0,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,1,0,1,1,1,1,1,1,1},
+              {0,0,0,1,0,0,1,1,0,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,1,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,1,0,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,1,0,1,1,1},
+              {0,0,0,1,0,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1},
+              {0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1},
+              {0,0,0,0,1,0,0,0,1,1,1,0,1,1,1,1},
+              {0,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
+              {0,0,0,0,0,0,0,0,1,0,0,0,1,1,1,0},
+              {0,1,1,1,0,0,1,1,0,0,0,1,0,0,0,0},
+              {0,0,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
+              {0,0,0,0,1,0,0,0,1,1,0,0,1,1,1,0},
+              {0,0,0,0,0,0,0,0,1,0,0,0,1,1,0,0},
+              {0,1,1,1,0,0,1,1,0,0,1,1,0,0,0,1},
+              {0,0,1,1,0,0,0,1,0,0,0,1,0,0,0,0},
+              {0,0,0,0,1,0,0,0,1,0,0,0,1,1,0,0},
+              {0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0},
+              {0,0,1,1,0,1,1,0,0,1,1,0,1,1,0,0},
+              {0,0,0,1,0,1,1,1,1,1,1,0,1,0,0,0},
+              {0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0},
+              {0,1,1,1,0,0,0,1,1,0,0,0,1,1,1,0},
+              {0,0,1,1,1,0,0,1,1,0,0,1,1,1,0,0},
+              {0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1},
+              {0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1},
+              {0,1,0,1,1,0,1,0,0,1,0,1,1,0,1,0},
+              {0,0,1,1,0,0,1,1,1,1,0,0,1,1,0,0},
+              {0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0},
+              {0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0},
+              {0,1,1,0,1,0,0,1,0,1,1,0,1,0,0,1},
+              {0,1,0,1,1,0,1,0,1,0,1,0,0,1,0,1},
+              {0,1,1,1,0,0,1,1,1,1,0,0,1,1,1,0},
+              {0,0,0,1,0,0,1,1,1,1,0,0,1,0,0,0},
+              {0,0,1,1,0,0,1,0,0,1,0,0,1,1,0,0},
+              {0,0,1,1,1,0,1,1,1,1,0,1,1,1,0,0},
+              {0,1,1,0,1,0,0,1,1,0,0,1,0,1,1,0},
+              {0,0,1,1,1,1,0,0,1,1,0,0,0,0,1,1},
+              {0,1,1,0,0,1,1,0,1,0,0,1,1,0,0,1},
+              {0,0,0,0,0,1,1,0,0,1,1,0,0,0,0,0},
+              {0,1,0,0,1,1,1,0,0,1,0,0,0,0,0,0},
+              {0,0,1,0,0,1,1,1,0,0,1,0,0,0,0,0},
+              {0,0,0,0,0,0,1,0,0,1,1,1,0,0,1,0},
+              {0,0,0,0,0,1,0,0,1,1,1,0,0,1,0,0},
+              {0,1,1,0,1,1,0,0,1,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,0,1,1,0,0,1,0,0,1},
+              {0,1,1,0,0,0,1,1,1,0,0,1,1,1,0,0},
+              {0,0,1,1,1,0,0,1,1,1,0,0,0,1,1,0},
+              {0,1,1,0,1,1,0,0,1,1,0,0,1,0,0,1},
+              {0,1,1,0,0,0,1,1,0,0,1,1,1,0,0,1},
+              {0,1,1,1,1,1,1,0,1,0,0,0,0,0,0,1},
+              {0,0,0,1,1,0,0,0,1,1,1,0,0,1,1,1},
+              {0,0,0,0,1,1,1,1,0,0,1,1,0,0,1,1},
+              {0,0,1,1,0,0,1,1,1,1,1,1,0,0,0,0},
+              {0,0,1,0,0,0,1,0,1,1,1,0,1,1,1,0},
+              {0,1,0,0,0,1,0,0,0,1,1,1,0,1,1,1},
+          };
+          static const uint8_t nobc7_p3[64][16] = {
+              {0,0,1,1,0,0,1,1,0,2,2,1,2,2,2,2},
+              {0,0,0,1,0,0,1,1,2,2,1,1,2,2,2,1},
+              {0,0,0,0,2,0,0,1,2,2,1,1,2,2,1,1},
+              {0,2,2,2,0,0,2,2,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,0,1,1,2,2,1,1,2,2},
+              {0,0,1,1,0,0,1,1,0,0,2,2,0,0,2,2},
+              {0,0,2,2,0,0,2,2,1,1,1,1,1,1,1,1},
+              {0,0,1,1,0,0,1,1,2,2,1,1,2,2,1,1},
+              {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2},
+              {0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2},
+              {0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2},
+              {0,0,1,2,0,0,1,2,0,0,1,2,0,0,1,2},
+              {0,1,1,2,0,1,1,2,0,1,1,2,0,1,1,2},
+              {0,1,2,2,0,1,2,2,0,1,2,2,0,1,2,2},
+              {0,0,1,1,0,1,1,2,1,1,2,2,1,2,2,2},
+              {0,0,1,1,2,0,0,1,2,2,0,0,2,2,2,0},
+              {0,0,0,1,0,0,1,1,0,1,1,2,1,1,2,2},
+              {0,1,1,1,0,0,1,1,2,0,0,1,2,2,0,0},
+              {0,0,0,0,1,1,2,2,1,1,2,2,1,1,2,2},
+              {0,0,2,2,0,0,2,2,0,0,2,2,1,1,1,1},
+              {0,1,1,1,0,1,1,1,0,2,2,2,0,2,2,2},
+              {0,0,0,1,0,0,0,1,2,2,2,1,2,2,2,1},
+              {0,0,0,0,0,0,1,1,0,1,2,2,0,1,2,2},
+              {0,0,0,0,1,1,0,0,2,2,1,0,2,2,1,0},
+              {0,1,2,2,0,1,2,2,0,0,1,1,0,0,0,0},
+              {0,0,1,2,0,0,1,2,1,1,2,2,2,2,2,2},
+              {0,1,1,0,1,2,2,1,1,2,2,1,0,1,1,0},
+              {0,0,0,0,0,1,1,0,1,2,2,1,1,2,2,1},
+              {0,0,2,2,1,1,0,2,1,1,0,2,0,0,2,2},
+              {0,1,1,0,0,1,1,0,2,0,0,2,2,2,2,2},
+              {0,0,1,1,0,1,2,2,0,1,2,2,0,0,1,1},
+              {0,0,0,0,2,0,0,0,2,2,1,1,2,2,2,1},
+              {0,0,0,0,0,0,0,2,1,1,2,2,1,2,2,2},
+              {0,2,2,2,0,0,2,2,0,0,1,2,0,0,1,1},
+              {0,0,1,1,0,0,1,2,0,0,2,2,0,2,2,2},
+              {0,1,2,0,0,1,2,0,0,1,2,0,0,1,2,0},
+              {0,0,0,0,1,1,1,1,2,2,2,2,0,0,0,0},
+              {0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0},
+              {0,1,2,0,2,0,1,2,1,2,0,1,0,1,2,0},
+              {0,0,1,1,2,2,0,0,1,1,2,2,0,0,1,1},
+              {0,0,1,1,1,1,2,2,2,2,0,0,0,0,1,1},
+              {0,1,0,1,0,1,0,1,2,2,2,2,2,2,2,2},
+              {0,0,0,0,0,0,0,0,2,1,2,1,2,1,2,1},
+              {0,0,2,2,1,1,2,2,0,0,2,2,1,1,2,2},
+              {0,0,2,2,0,0,1,1,0,0,2,2,0,0,1,1},
+              {0,2,2,0,1,2,2,1,0,2,2,0,1,2,2,1},
+              {0,1,0,1,2,2,2,2,2,2,2,2,0,1,0,1},
+              {0,0,0,0,2,1,2,1,2,1,2,1,2,1,2,1},
+              {0,1,0,1,0,1,0,1,0,1,0,1,2,2,2,2},
+              {0,2,2,2,0,1,1,1,0,2,2,2,0,1,1,1},
+              {0,0,0,2,1,1,1,2,0,0,0,2,1,1,1,2},
+              {0,0,0,0,2,1,1,2,2,1,1,2,2,1,1,2},
+              {0,2,2,2,0,1,1,1,0,1,1,1,0,2,2,2},
+              {0,0,0,2,1,1,1,2,1,1,1,2,0,0,0,2},
+              {0,1,1,0,0,1,1,0,0,1,1,0,2,2,2,2},
+              {0,0,0,0,0,0,0,0,2,1,1,2,2,1,1,2},
+              {0,1,1,0,0,1,1,0,2,2,2,2,2,2,2,2},
+              {0,0,2,2,0,0,1,1,0,0,1,1,0,0,2,2},
+              {0,0,2,2,1,1,2,2,1,1,2,2,0,0,2,2},
+              {0,0,0,0,0,0,0,0,0,0,0,0,2,1,1,2},
+              {0,0,0,2,0,0,0,1,0,0,0,2,0,0,0,1},
+              {0,2,2,2,1,2,2,2,0,2,2,2,1,2,2,2},
+              {0,1,0,1,2,2,2,2,2,2,2,2,2,2,2,2},
+              {0,1,1,1,2,0,1,1,2,2,0,1,2,2,2,0},
+          };
+          static const uint8_t nobc7_a2[64] = {15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,2,8,2,2,8,8,15,2,8,2,2,8,8,2,2,15,15,6,8,2,8,15,15,2,8,2,2,2,15,15,6,6,2,6,8,15,15,2,2,15,15,15,15,15,2,2,15};
+          static const uint8_t nobc7_a3a[64] = {3,3,15,15,8,3,15,15,8,8,6,6,6,5,3,3,3,3,8,15,3,3,6,10,5,8,8,6,8,5,15,15,8,15,3,5,6,10,8,15,15,3,15,5,15,15,15,15,3,15,5,5,5,8,5,10,5,10,8,13,15,12,3,3};
+          static const uint8_t nobc7_a3b[64] = {15,8,8,3,15,15,3,8,15,15,15,15,15,15,15,8,15,8,15,3,15,8,15,8,3,15,6,10,15,15,10,8,15,3,15,10,10,8,9,10,6,15,8,15,3,6,6,8,15,3,15,15,15,15,15,15,15,15,15,15,3,15,15,8};
+          static const uint8_t nobc7_w2[4] = {0, 21, 43, 64};
+          static const uint8_t nobc7_w3[8] = {0, 9, 18, 27, 37, 46, 55, 64};
+          static const uint8_t nobc7_w4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
+          static inline unsigned nobc7_bits(const uint8_t *b, unsigned pos, unsigned n) {
+              unsigned v = 0;
+              for (unsigned i = 0; i < n; i++) v |= (unsigned)((b[(pos + i) >> 3] >> ((pos + i) & 7)) & 1) << i;
+              return v;
+          }
+          static inline unsigned nobc7_unq(unsigned v, unsigned n) { return n >= 8 ? v : (v << (8 - n)) | (v >> (2 * n - 8)); }
+          /* one 16 byte block -> 16 RGBA texels. An invalid block (mode bits all zero) gives transparent black. */
+          static void nobc7_block(const uint8_t *b, uint8_t out[16][4]) {
+              static const uint8_t SUBS[8] = {3, 2, 3, 2, 1, 1, 1, 2}, PB[8] = {4, 6, 6, 6, 0, 0, 0, 6},
+                  CB[8] = {4, 6, 5, 7, 5, 7, 7, 5}, AB[8] = {0, 0, 0, 0, 6, 8, 7, 5}, IB[8] = {3, 3, 2, 2, 2, 2, 4, 2};
+              int mode = 0;
+              while (mode < 8 && !((b[0] >> mode) & 1)) mode++;
+              if (mode >= 8) { for (int i = 0; i < 16; i++) out[i][0] = out[i][1] = out[i][2] = out[i][3] = 0; return; }
+              unsigned pos = mode + 1;
+              unsigned subs = SUBS[mode], part = nobc7_bits(b, pos, PB[mode]); pos += PB[mode];
+              unsigned rot = 0, isel = 0;
+              if (mode == 4 || mode == 5) { rot = nobc7_bits(b, pos, 2); pos += 2; }
+              if (mode == 4) { isel = nobc7_bits(b, pos, 1); pos += 1; }
+              unsigned ne = subs * 2, cb = CB[mode], ab = AB[mode];
+              unsigned ep[6][4];
+              for (int ch = 0; ch < 3; ch++) for (unsigned e = 0; e < ne; e++) { ep[e][ch] = nobc7_bits(b, pos, cb); pos += cb; }
+              if (ab) for (unsigned e = 0; e < ne; e++) { ep[e][3] = nobc7_bits(b, pos, ab); pos += ab; }
+              unsigned pbit[6] = {0, 0, 0, 0, 0, 0}, pb_bits = 0;
+              if (mode == 0 || mode == 3 || mode == 6 || mode == 7) {   /* one P-bit per endpoint */
+                  for (unsigned e = 0; e < ne; e++) { pbit[e] = nobc7_bits(b, pos, 1); pos += 1; }
+                  pb_bits = 1;
+              } else if (mode == 1) {   /* one P-bit shared by the two endpoints of a subset */
+                  for (unsigned s = 0; s < subs; s++) { pbit[2 * s] = pbit[2 * s + 1] = nobc7_bits(b, pos, 1); pos += 1; }
+                  pb_bits = 1;
+              }
+              uint8_t col[6][4];
+              for (unsigned e = 0; e < ne; e++) {
+                  for (int ch = 0; ch < 3; ch++) {
+                      unsigned v = ep[e][ch], n = cb;
+                      if (pb_bits) { v = (v << 1) | pbit[e]; n++; }
+                      col[e][ch] = (uint8_t)nobc7_unq(v, n);
+                  }
+                  if (ab) {
+                      unsigned v = ep[e][3], n = ab;
+                      if (pb_bits && mode != 1) { v = (v << 1) | pbit[e]; n++; }
+                      col[e][3] = (uint8_t)nobc7_unq(v, n);
+                  } else col[e][3] = 255;
+              }
+              uint8_t sub[16], anchor[3] = {0, 0, 0};
+              for (int i = 0; i < 16; i++) sub[i] = subs == 1 ? 0 : subs == 2 ? nobc7_p2[part][i] : nobc7_p3[part][i];
+              if (subs >= 2) anchor[1] = subs == 2 ? nobc7_a2[part] : nobc7_a3a[part];
+              if (subs == 3) anchor[2] = nobc7_a3b[part];
+              unsigned ib = IB[mode], ib2 = mode == 4 ? 3 : mode == 5 ? 2 : 0;
+              /* mode 4: 2 bit indices first, then 3 bit ones; mode 5: 2 bit colour indices, then 2 bit alpha indices */
+              unsigned idx[16], idx2[16];
+              for (int i = 0; i < 16; i++) {
+                  int is_anchor = (i == anchor[0] && sub[i] == 0) || (subs >= 2 && i == anchor[1] && sub[i] == 1) || (subs == 3 && i == anchor[2] && sub[i] == 2);
+                  unsigned n = ib - (is_anchor ? 1 : 0);
+                  idx[i] = nobc7_bits(b, pos, n); pos += n;
+              }
+              if (ib2) for (int i = 0; i < 16; i++) {
+                  unsigned n = ib2 - (i == 0 ? 1 : 0);
+                  idx2[i] = nobc7_bits(b, pos, n); pos += n;
+              }
+              for (int i = 0; i < 16; i++) {
+                  unsigned s = sub[i];
+                  const uint8_t *c0 = col[2 * s], *c1 = col[2 * s + 1];
+                  unsigned ci = idx[i], ai = idx[i], cbits = ib, abits = ib;
+                  if (mode == 4) {
+                      if (isel) { ci = idx2[i]; cbits = 3; ai = idx[i]; abits = 2; } else { ci = idx[i]; cbits = 2; ai = idx2[i]; abits = 3; }
+                  } else if (mode == 5) { ci = idx[i]; ai = idx2[i]; cbits = abits = 2; }
+                  const uint8_t *wc = cbits == 2 ? nobc7_w2 : cbits == 3 ? nobc7_w3 : nobc7_w4;
+                  const uint8_t *wa = abits == 2 ? nobc7_w2 : abits == 3 ? nobc7_w3 : nobc7_w4;
+                  uint8_t px[4];
+                  for (int ch = 0; ch < 3; ch++) px[ch] = (uint8_t)((c0[ch] * (64 - wc[ci]) + c1[ch] * wc[ci] + 32) >> 6);
+                  px[3] = ab ? (uint8_t)((c0[3] * (64 - wa[ai]) + c1[3] * wa[ai] + 32) >> 6) : 255;
+                  if (rot) { uint8_t t = px[3]; px[3] = px[rot - 1]; px[rot - 1] = t; }
+                  out[i][0] = px[0]; out[i][1] = px[1]; out[i][2] = px[2]; out[i][3] = px[3];
+              }
+          }
+          /* CPU decoders for BC1/BC2/BC3/BC4/BC5 (unsigned). Self contained. */
+          static inline void nobc_c565(uint16_t c, uint8_t *o) {
+              unsigned r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+              o[0] = (uint8_t)((r << 3) | (r >> 2));
+              o[1] = (uint8_t)((g << 2) | (g >> 4));
+              o[2] = (uint8_t)((b << 3) | (b >> 2));
+          }
+          /* colour block -> 16 RGBA texels; four_color forces the 4-colour mode (BC2/BC3) */
+          static void nobc_color_block(const uint8_t *b, uint8_t out[16][4], int four_color) {
+              uint16_t c0 = (uint16_t)(b[0] | (b[1] << 8)), c1 = (uint16_t)(b[2] | (b[3] << 8));
+              uint32_t bits = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+              uint8_t col[4][4];
+              nobc_c565(c0, col[0]); nobc_c565(c1, col[1]);
+              col[0][3] = col[1][3] = 255;
+              if (c0 > c1 || four_color) {
+                  for (int i = 0; i < 3; i++) {
+                      col[2][i] = (uint8_t)((2 * col[0][i] + col[1][i]) / 3);
+                      col[3][i] = (uint8_t)((col[0][i] + 2 * col[1][i]) / 3);
+                  }
+                  col[2][3] = col[3][3] = 255;
+              } else {
+                  for (int i = 0; i < 3; i++) {
+                      col[2][i] = (uint8_t)((col[0][i] + col[1][i]) / 2);
+                      col[3][i] = 0;
+                  }
+                  col[2][3] = 255; col[3][3] = 0;
+              }
+              for (int i = 0; i < 16; i++) {
+                  const uint8_t *s = col[(bits >> (2 * i)) & 3];
+                  out[i][0] = s[0]; out[i][1] = s[1]; out[i][2] = s[2]; out[i][3] = s[3];
+              }
+          }
+          /* 8-byte single channel block (BC3 alpha, BC4, BC5 channel) -> 16 bytes */
+          static void nobc_chan_block(const uint8_t *b, uint8_t out[16]) {
+              uint8_t a0 = b[0], a1 = b[1], pal[8];
+              uint64_t bits = 0;
+              for (int i = 0; i < 6; i++) bits |= (uint64_t)b[2 + i] << (8 * i);
+              pal[0] = a0; pal[1] = a1;
+              if (a0 > a1) {
+                  for (int i = 1; i <= 6; i++) pal[1 + i] = (uint8_t)(((7 - i) * a0 + i * a1) / 7);
+              } else {
+                  for (int i = 1; i <= 4; i++) pal[1 + i] = (uint8_t)(((5 - i) * a0 + i * a1) / 5);
+                  pal[6] = 0; pal[7] = 255;
+              }
+              for (int i = 0; i < 16; i++) out[i] = pal[(bits >> (3 * i)) & 7];
+          }
+          /* kind: 1 = BC1, 2 = BC2, 3 = BC3, 4 = BC4 (R8), 5 = BC5 (RG8).
+             Decodes a w x h region of blocks (pitch = bytes per block row) into tightly packed texels.
+             Texel size: 4, 4, 4, 1, 2. Returns 0 on success, -1 if the kind is not handled. */
+          static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
+              int bpp = (kind <= 3 || kind == 6) ? 4 : (kind == 4 ? 1 : 2);
+              int bsz = (kind == 1 || kind == 4) ? 8 : 16;
+              uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+              if (kind < 1 || kind > 6) return -1;
+              for (uint32_t by = 0; by < bh; by++) {
+                  for (uint32_t bx = 0; bx < bw; bx++) {
+                      const uint8_t *b = src + (size_t)by * pitch + (size_t)bx * bsz;
+                      uint8_t px[16][4];
+                      uint8_t ch0[16], ch1[16];
+                      if (kind == 1) nobc_color_block(b, px, 0);
+                      else if (kind == 2) {
+                          nobc_color_block(b + 8, px, 1);
+                          for (int i = 0; i < 16; i++) {
+                              unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
+                              px[i][3] = (uint8_t)(n * 17);
+                          }
+                      } else if (kind == 3) {
+                          nobc_color_block(b + 8, px, 1);
+                          nobc_chan_block(b, ch0);
+                          for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
+                      } else if (kind == 6) {
+                          nobc7_block(b, px);
+                      } else if (kind == 4) {
+                          nobc_chan_block(b, ch0);
+                      } else {
+                          nobc_chan_block(b, ch0);
+                          nobc_chan_block(b + 8, ch1);
+                      }
+                      for (int j = 0; j < 4; j++) {
+                          uint32_t y = by * 4 + (uint32_t)j;
+                          if (y >= h) break;
+                          for (int i = 0; i < 4; i++) {
+                              uint32_t x = bx * 4 + (uint32_t)i;
+                              if (x >= w) break;
+                              uint8_t *d = dst + ((size_t)y * w + x) * bpp;
+                              int k = j * 4 + i;
+                              if (kind <= 3 || kind == 6) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
+                              else if (kind == 4) d[0] = ch0[k];
+                              else { d[0] = ch0[k]; d[1] = ch1[k]; }
+                          }
+                      }
+                  }
+              }
+              return 0;
+          }
+          NOBC_CORE_EOF
+
+          cat > "$GLPATCH/apply_gl_nobc.py" <<'NOBC_PATCH_PY_EOF'
+          import re, sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/gfx/gl/hle_gl.m")
+          src = path.read_text(encoding="utf-8")
+          if "nobc_gl(void)" in src:
+              print("already patched"); sys.exit(0)
+
+          HELPERS = r'''// ---- GPUs without BC textures (A15 and older): BC1-BC5 are decoded on the CPU and the texture is made uncompressed ----
+          static int nobc_gl(void) {
+              static int v = -1;
+              if (v < 0) {
+                  const char *e = getenv("DM_GL_BC_CPU");
+                  v = (e && *e) ? (strcmp(e, "0") != 0) : ![g_dev supportsBCTextureCompression];
+              }
+              return v;
+          }
+          // 1..5: BC1..BC5, 6: BC7 (decoded); 9: other BC formats (texture made uncompressed and left empty); 0: not a BC format
+          static int nobc_kind(MTLPixelFormat pf) {
+              switch (pf) {
+              case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC1_RGBA_sRGB: return 1;
+              case MTLPixelFormatBC2_RGBA: case MTLPixelFormatBC2_RGBA_sRGB: return 2;
+              case MTLPixelFormatBC3_RGBA: case MTLPixelFormatBC3_RGBA_sRGB: return 3;
+              case MTLPixelFormatBC4_RUnorm: return 4;
+              case MTLPixelFormatBC5_RGUnorm: return 5;
+              case MTLPixelFormatBC4_RSnorm: case MTLPixelFormatBC5_RGSnorm:
+              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat:
+              return 9;
+              case MTLPixelFormatBC7_RGBAUnorm: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 6;
+              default: return 0;
+              }
+          }
+          static MTLPixelFormat nobc_pf(MTLPixelFormat pf) {
+              switch (pf) {
+              case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC2_RGBA: case MTLPixelFormatBC3_RGBA: case MTLPixelFormatBC7_RGBAUnorm: return MTLPixelFormatRGBA8Unorm;
+              case MTLPixelFormatBC1_RGBA_sRGB: case MTLPixelFormatBC2_RGBA_sRGB: case MTLPixelFormatBC3_RGBA_sRGB: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return MTLPixelFormatRGBA8Unorm_sRGB;
+              case MTLPixelFormatBC4_RUnorm: return MTLPixelFormatR8Unorm;
+              case MTLPixelFormatBC4_RSnorm: return MTLPixelFormatR8Snorm;
+              case MTLPixelFormatBC5_RGUnorm: return MTLPixelFormatRG8Unorm;
+              case MTLPixelFormatBC5_RGSnorm: return MTLPixelFormatRG8Snorm;
+              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat: return MTLPixelFormatRGBA16Float;
+              default: return pf;
+              }
+          }
+          static int nobc_tex(const tex_t *t) { return t->fmt >= 0 && nobc_gl() && nobc_kind(g_fmt[t->fmt].pf) != 0; }
+          ''' + Path(__file__).with_name("nobc_core.h").read_text() + "\n"
+
+          WRAPPER = r'''static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch);
+          // A texture made uncompressed because the GPU has no BC: the BC blocks given are decoded here first
+          static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              if (!nobc_tex(t)) { tex_write_raw(t, face, lv, x, y, z, w, h, data, pitch); return; }
+              int kind = nobc_kind(g_fmt[t->fmt].pf);
+              if (kind == 9) { static int nobc_once; if (!nobc_once++) NSLog(@"[nobc] a BC6H or Snorm texture is left empty (not decoded on this GPU)"); return; }
+              if (kind > 6 || !data || !w || !h) return;
+              int bpp = (kind <= 3 || kind == 6) ? 4 : kind == 4 ? 1 : 2;
+              uint8_t *tmp = (uint8_t *)calloc((size_t)w * h, (size_t)bpp);
+              if (!tmp) return;
+              nobc_decode_kind(kind, (const uint8_t *)data, pitch, w, h, tmp);
+              tex_write_raw(t, face, lv, x, y, z, w, h, tmp, (size_t)w * (size_t)bpp);
+              free(tmp);
+          }
+          static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              g_n_up++;
+              size_t rows = nobc_tex(t) ? (size_t)h : fmt_rows(t->fmt, h);
+          '''
+
+          def rep(text, old, new, label):
+              n = text.count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM ({label}): found {n} times"); sys.exit(2)
+              return text.replace(old, new)
+
+          src = rep(src, "// Make the Metal texture from the levels given so far:", HELPERS + "// Make the Metal texture from the levels given so far:", "helpers")
+          src = rep(src, "td.pixelFormat = m->pf; td.width = t->w;", "td.pixelFormat = nobc_gl() ? nobc_pf(m->pf) : m->pf; td.width = t->w;", "pixelFormat")
+          old_hdr = ("static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {\n"
+                     "    g_n_up++;\n"
+                     "    size_t rows = fmt_rows(t->fmt, h);\n")
+          src = rep(src, old_hdr, WRAPPER, "tex_write")
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          NOBC_PATCH_PY_EOF
+
+          cat > "$GLPATCH/nx_icons.h" <<'NX_ICONS_EOF'
+          static inline CGPoint nxPt(CGPoint c, CGFloat s, CGFloat k, CGFloat x, CGFloat y) {   // icon-local (x, y) to a point, the icon turned by k radians
+              return CGPointMake(c.x + s * (x * cos(k) - y * sin(k)), c.y + s * (x * sin(k) + y * cos(k)));
+          }
+          // Face-key icons: 0 shuriken, 1 kunai, 2 spiral (stroked, *strokeW gets its line width), 3 flame. r = the key's radius
+          static CGPathRef nxIconPath(int kind, CGPoint c, CGFloat r, CGFloat *strokeW) {
+              CGMutablePathRef p = CGPathCreateMutable();
+              CGFloat s = r * 0.56; *strokeW = 0;
+              if (kind == 0) {   // shuriken: four blades around a hole
+                  for (int i = 0; i < 4; i++) {
+                      CGFloat a = i * M_PI_2;
+                      CGPoint tip = nxPt(c, s, a, 1.0, 0), inn = nxPt(c, s, a, 0.29, 0.18);
+                      if (i == 0) CGPathMoveToPoint(p, NULL, tip.x, tip.y); else CGPathAddLineToPoint(p, NULL, tip.x, tip.y);
+                      CGPathAddLineToPoint(p, NULL, inn.x, inn.y);
+                  }
+                  CGPathCloseSubpath(p);
+                  CGPathAddEllipseInRect(p, NULL, CGRectMake(c.x - s * 0.15, c.y - s * 0.15, s * 0.30, s * 0.30));
+              } else if (kind == 1) {   // kunai: blade, handle and ring, turned 45 degrees
+                  static const CGFloat v[7][2] = {{0, -1.0}, {0.30, -0.25}, {0.12, 0.15}, {0.12, 0.62}, {-0.12, 0.62}, {-0.12, 0.15}, {-0.30, -0.25}};
+                  CGFloat k = M_PI_4; s *= 1.02;
+                  for (int i = 0; i < 7; i++) { CGPoint q = nxPt(c, s, k, v[i][0], v[i][1]); if (i == 0) CGPathMoveToPoint(p, NULL, q.x, q.y); else CGPathAddLineToPoint(p, NULL, q.x, q.y); }
+                  CGPathCloseSubpath(p);
+                  CGPoint rc = nxPt(c, s, k, 0, 0.84);
+                  CGPathAddEllipseInRect(p, NULL, CGRectMake(rc.x - s * 0.22, rc.y - s * 0.22, s * 0.44, s * 0.44));
+                  CGPathAddEllipseInRect(p, NULL, CGRectMake(rc.x - s * 0.10, rc.y - s * 0.10, s * 0.20, s * 0.20));
+              } else if (kind == 2) {   // spiral, from the middle outwards
+                  for (int i = 0; i <= 72; i++) {
+                      CGFloat t = i / 72.0, a = t * 2.4 * 2 * M_PI + M_PI, rad = 0.08 + 0.92 * t;
+                      CGPoint q = CGPointMake(c.x + s * rad * cos(a), c.y + s * rad * sin(a));
+                      if (i == 0) CGPathMoveToPoint(p, NULL, q.x, q.y); else CGPathAddLineToPoint(p, NULL, q.x, q.y);
+                  }
+                  *strokeW = s * 0.22;
+              } else {   // flame
+                  s *= 1.05;
+                  #define NXF(px, py) nxPt(c, s, 0, px, py).x, nxPt(c, s, 0, px, py).y
+                  CGPathMoveToPoint(p, NULL, NXF(0.02, -1.0));
+                  CGPathAddCurveToPoint(p, NULL, NXF(0.10, -0.55), NXF(0.72, -0.20), NXF(0.60, 0.38));
+                  CGPathAddCurveToPoint(p, NULL, NXF(0.52, 0.82), NXF(0.22, 1.0), NXF(0.0, 1.0));
+                  CGPathAddCurveToPoint(p, NULL, NXF(-0.24, 1.0), NXF(-0.62, 0.82), NXF(-0.62, 0.34));
+                  CGPathAddCurveToPoint(p, NULL, NXF(-0.62, -0.02), NXF(-0.40, -0.14), NXF(-0.32, -0.40));
+                  CGPathAddCurveToPoint(p, NULL, NXF(-0.20, -0.30), NXF(-0.10, -0.50), NXF(0.02, -1.0));
+                  CGPathCloseSubpath(p);
+                  CGPathMoveToPoint(p, NULL, NXF(0.0, 0.34));
+                  CGPathAddCurveToPoint(p, NULL, NXF(0.20, 0.52), NXF(0.30, 0.72), NXF(0.0, 0.86));
+                  CGPathAddCurveToPoint(p, NULL, NXF(-0.30, 0.72), NXF(-0.20, 0.52), NXF(0.0, 0.34));
+                  CGPathCloseSubpath(p);
+                  #undef NXF
+              }
+              return p;
+          }
+          NX_ICONS_EOF
+
+          cat > "$GLPATCH/apply_naruto_ui.py" <<'NX_UI_PY_EOF'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/ios/Sources/DmGamepad.m")
+          src = path.read_text(encoding="utf-8")
+          if "nxIconPath(" in src:
+              print("already patched"); sys.exit(0)
+
+          ICONS = Path(__file__).with_name("nx_icons.h").read_text()
+
+          HELPERS = r'''// ---- Black and orange touch controls with Naruto icons on A / B / X / Y ----
+          static UIColor *nxCol(int w, CGFloat a) {
+              switch (w) {
+              case 0: return [UIColor colorWithRed:0.04 green:0.03 blue:0.02 alpha:0.62 * a];   // key, idle: near black
+              case 1: return [UIColor colorWithRed:1.0 green:0.50 blue:0.0 alpha:0.92 * a];     // key, pressed: orange
+              case 2: return [UIColor colorWithRed:1.0 green:0.55 blue:0.05 alpha:0.85 * a];    // rim
+              case 3: return [UIColor colorWithRed:0.04 green:0.03 blue:0.02 alpha:0.30 * a];   // stick ring fill
+              case 4: return [UIColor colorWithRed:1.0 green:0.62 blue:0.12 alpha:0.98 * a];    // labels and icons
+              default: return [UIColor colorWithRed:0.04 green:0.03 blue:0.02 alpha:0.95 * a];  // label on a pressed key
+              }
+          }
+          ''' + ICONS + r'''static void nxPlaceIcon(CAShapeLayer *l, int kind, CGPoint c, CGFloat r) {
+              CGFloat sw = 0; CGPathRef p = nxIconPath(kind, c, r, &sw);
+              l.path = p; l.lineWidth = sw; CGPathRelease(p);
+          }
+          '''
+
+          def rep(text, old, new, label):
+              n = text.count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM ({label}): found {n} times"); sys.exit(2)
+              return text.replace(old, new)
+
+          A = "static UIColor *k_idle, *k_on, *k_line, *k_ringFill, *k_text, *k_textOn;"
+          src = rep(src, A, A + "\n" + HELPERS, "helpers")
+          src = rep(src, "k_idle = [UIColor colorWithWhite:1 alpha:0.14]; k_on = [UIColor colorWithWhite:1 alpha:0.45]; k_line = [UIColor colorWithWhite:1 alpha:0.38];",
+                         "k_idle = nxCol(0, 1); k_on = nxCol(1, 1); k_line = nxCol(2, 1);", "colors1")
+          src = rep(src, "k_ringFill = [UIColor colorWithWhite:1 alpha:0.06]; k_text = [UIColor colorWithWhite:1 alpha:0.6]; k_textOn = [UIColor colorWithWhite:0 alpha:0.7];",
+                         "k_ringFill = nxCol(3, 1); k_text = nxCol(4, 1); k_textOn = nxCol(5, 1);", "colors2")
+          for old, new, lab in [
+              ("_cIdle = [UIColor colorWithWhite:1 alpha:0.14 * op];", "_cIdle = nxCol(0, op);", "op0"),
+              ("_cOn = [UIColor colorWithWhite:1 alpha:0.45 * op];", "_cOn = nxCol(1, op);", "op1"),
+              ("_cLine = [UIColor colorWithWhite:1 alpha:0.38 * op];", "_cLine = nxCol(2, op);", "op2"),
+              ("_cRingFill = [UIColor colorWithWhite:1 alpha:0.06 * op];", "_cRingFill = nxCol(3, op);", "op3"),
+              ("_cText = [UIColor colorWithWhite:1 alpha:0.6 * op];", "_cText = nxCol(4, op);", "op4"),
+              ("_cTextOn = [UIColor colorWithWhite:0 alpha:0.7 * op];", "_cTextOn = nxCol(5, op);", "op5"),
+          ]:
+              src = rep(src, old, new, lab)
+          src = rep(src, "CAShapeLayer *_key[B_N]; CATextLayer *_label[B_N];", "CAShapeLayer *_key[B_N]; CATextLayer *_label[B_N]; CAShapeLayer *_nxIcon[4];", "ivar")
+          src = rep(src, "_controls.allowsGroupOpacity = NO;",
+              "for (int i = 0; i < 4; i++) {   // the Naruto icons of A / B / X / Y, one layer each on top of its key\n"
+              "            CAShapeLayer *ic = [CAShapeLayer layer]; ic.fillRule = kCAFillRuleEvenOdd; ic.lineCap = kCALineCapRound; ic.lineJoin = kCALineJoinRound;\n"
+              "            if (i == 2) { ic.fillColor = nil; ic.strokeColor = k_text.CGColor; } else { ic.fillColor = k_text.CGColor; ic.strokeColor = nil; }\n"
+              "            _nxIcon[i] = ic; [_key[B_A + i] addSublayer:ic];\n"
+              "        }\n"
+              "        _controls.allowsGroupOpacity = NO;", "create")
+          src = rep(src, "for (int b = B_A; b <= B_Y; b++) { CGPoint c = [self facePos:b]; setPath(_key[b], circlePath(c, self.faceR)); placeLabel(_label[b], c, 20 * u * [self groupScale:G_FACE]); }",
+              "for (int b = B_A; b <= B_Y; b++) { CGPoint c = [self facePos:b]; CGFloat fr = self.faceR; setPath(_key[b], circlePath(c, fr));\n"
+              "        nxPlaceIcon(_nxIcon[b], b, CGPointMake(c.x - fr * 0.05, c.y - fr * 0.05), fr);   // the icon, with the letter as a small badge in the corner\n"
+              "        placeLabel(_label[b], CGPointMake(c.x + fr * 0.64, c.y + fr * 0.64), 9 * u * [self groupScale:G_FACE]); }", "layout")
+          src = rep(src, "_label[b].foregroundColor = (on ? _cTextOn : _cText).CGColor; }",
+              "_label[b].foregroundColor = (on ? _cTextOn : _cText).CGColor;\n"
+              "        if (b <= B_Y) { CGColorRef ic = (on ? _cTextOn : _cText).CGColor; if (b == B_X) _nxIcon[b].strokeColor = ic; else _nxIcon[b].fillColor = ic; } }", "refresh")
+          # the Edit Touch Controls panel and the control prompt card: orange accents
+          src = rep(src, "c.title = name; c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;",
+              "c.title = name; c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;\n"
+              "        if (main) { c.baseBackgroundColor = nxCol(1, 1); c.baseForegroundColor = nxCol(5, 1); } else { c.baseForegroundColor = nxCol(4, 1); }", "editbtn")
+          src = rep(src, '_stickSeg = [[UISegmentedControl alloc] initWithItems:@[@"Floating stick", @"Fixed stick"]];',
+              '_stickSeg = [[UISegmentedControl alloc] initWithItems:@[@"Floating stick", @"Fixed stick"]];\n'
+              '    _stickSeg.selectedSegmentTintColor = nxCol(1, 1);\n'
+              '    [_stickSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: nxCol(4, 1)} forState:UIControlStateNormal];\n'
+              '    [_stickSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: nxCol(5, 1)} forState:UIControlStateSelected];', "seg")
+          src = rep(src, "title.adjustsFontSizeToFitWidth = YES; title.minimumScaleFactor = 0.7;",
+              "title.adjustsFontSizeToFitWidth = YES; title.minimumScaleFactor = 0.7; title.textColor = nxCol(4, 1);", "title")
+          src = rep(src, "cfg.title = @(title); cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule; cfg.buttonSize = UIButtonConfigurationSizeLarge;",
+              "cfg.title = @(title); cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule; cfg.buttonSize = UIButtonConfigurationSizeLarge;\n"
+              "    if (primary) { cfg.baseBackgroundColor = nxCol(1, 1); cfg.baseForegroundColor = nxCol(5, 1); } else { cfg.baseForegroundColor = nxCol(4, 1); }", "cpbtn")
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          NX_UI_PY_EOF
+
+          cat > "$GLPATCH/export_text_fonts.py" <<'TEXT_EXPORT_EOF'
+          import os, re, sys, time, traceback, zipfile
+
+          repo = os.getcwd()
+          sys.path[:0] = [os.path.join(repo, 'dm/tools'), os.path.join(repo, 'dm/gfx/tools')]
+          img, out, listing, log, manifest = sys.argv[1:6]
+          logf = open(log, 'w', encoding='utf-8')
+          def say(*a): print(*a, file=logf); logf.flush()
+
+          try:
+              import romfs
+              import cpk
+          except Exception:
+              say('import failed'); say(traceback.format_exc()); sys.exit(1)
+          say('romfs:', getattr(romfs, '__file__', '?'), '| cpk:', getattr(cpk, '__file__', '?'), '| public:', [n for n in dir(cpk) if not n.startswith('_')][:40])
+
+          files = []   # (path inside RomFS.img, size) from the survey's manifest
+          try:
+              with open(manifest, encoding='utf-8') as f:
+                  for line in f:
+                      if line.startswith('#') or not line.strip():
+                          continue
+                      c = line.rstrip('\n').split('\t')
+                      files.append((c[0], int(c[1])))
+          except Exception:
+              say('manifest failed'); say(traceback.format_exc())
+          say('files in the manifest:', len(files))
+
+          def name_of(e): return str(e[0] if isinstance(e, (tuple, list)) else e)
+
+          zf = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED)
+          t0 = time.time(); BUDGET = 1500   # seconds
+          loose_total = loose_taken = taken = total = 0
+
+          # 1) loose files that matter for the UI: Scaleform .gfx (texts, fonts), the Scaleform shader cache, /data/system
+          LOOSE = re.compile(r'^/data/(ui/|scaleform_cache/|system/)', re.I)
+          for p, size in files:
+              if not LOOSE.match(p) or size > 16 * 1024 * 1024 or loose_total > 120 * 1024 * 1024:
+                  continue
+              try:
+                  data = romfs.Path(img + p).read_bytes()
+              except Exception:
+                  say('read failed', p); continue
+              zf.writestr('loose' + p, data); loose_total += len(data); loose_taken += 1
+          say('loose files:', loose_taken, 'bytes:', loose_total)
+
+          # 2) the CPK archives: every entry listed; text / font / UI like entries taken; small CPKs whole
+          SKIP = re.compile(r'(sound|movie|adx2)', re.I)
+          cpks = [(p, s) for p, s in files if p.lower().endswith('.cpk') and not SKIP.search(p)]
+          cpks.sort(key=lambda x: (0 if '/patch/' in x[0] else 1, x[0]))
+          PAT = re.compile(r'(msg|message|text|lang|font|fnt|string|dialog|subtitle|telop|scenario|caption|mess|scaleform|\.gfx$|\.cache$)', re.I)
+          MAXFILE, MAXTOTAL = 8 * 1024 * 1024, 200 * 1024 * 1024
+          with open(listing, 'w', encoding='utf-8') as L:
+              for a, size in cpks:
+                  if time.time() - t0 > BUDGET:
+                      say('time budget used up before', a); break
+                  p = img + a
+                  if size <= 25 * 1024 * 1024:
+                      try:
+                          raw = romfs.Path(p).read_bytes()
+                          zf.writestr('raw' + a, raw); total += len(raw); say('raw cpk', a, len(raw))
+                      except Exception:
+                          say('raw cpk failed', a); say(traceback.format_exc())
+                  try:
+                      entries = list(cpk.files(p))
+                  except Exception:
+                      say('listing failed for', a); say(traceback.format_exc()); continue
+                  say(a, 'entries:', len(entries), '| first:', repr(entries[0]) if entries else None)
+                  L.write('## %s\t%d entries\n' % (a, len(entries)))
+                  for e in entries:
+                      L.write(a + '\t' + '\t'.join(str(x) for x in (e if isinstance(e, (tuple, list)) else (e,))) + '\n')
+                  for e in entries:
+                      if not PAT.search(name_of(e)):
+                          continue
+                      if total > MAXTOTAL or time.time() - t0 > BUDGET:
+                          break
+                      try:
+                          data = cpk.read(p, e)
+                      except Exception:
+                          say('read failed', a, name_of(e)); continue
+                      if len(data) > MAXFILE:
+                          continue
+                      zf.writestr(a.strip('/').replace('/', '__') + '/' + name_of(e), data); total += len(data); taken += 1
+          say('cpk files taken:', taken, 'bytes:', total, 'seconds:', int(time.time() - t0))
+          zf.close()
+          TEXT_EXPORT_EOF
+
+          # Settings baked into the app. DM_PROF_TEX_BC_CPU was removed: it is not a setting of the source.
+          # BC textures on a GPU without BC (A15 and older) are already stored as ASTC by default, so nothing is needed for that.
+          : > "$ENVF"
+          echo "DM_SHOW_FPS=1" >> "$ENVF"
+          if [[ "${CAPTURE_SHADERS:-true}" == "true" ]]; then
+            echo "DM_GL_CAPTURE=gl_capture" >> "$ENVF"
+          fi
+
+          if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
+            cat <<'EOF' >> "$ENVF"
+          DM_OPMODE=0
+          DM_PRESENT_UPSCALE=off
+          DM_FPS_TARGET=30
+          EOF
+          fi
+
+          if [[ -n "${EXTRA_ENV:-}" ]]; then
+            echo "$EXTRA_ENV" | tr ';' '\n' \
+              | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' >> "$ENVF" || true
+          fi
+
+          echo "--- env baked into the app ---"
+          cat "$ENVF"
+
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" -not -path './own_repo/*' | head -n 1 || true)"
+          if [[ -z "$BUILD_SCRIPT" ]]; then
+            echo "::error::build_ipa_from_nsp.py was not found in this repository."
+            exit 1
+          fi
+
+          ROMFS_ARGS=()
+          if python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
+            ROMFS_ARGS=(--romfs separate)
+          fi
+          GLSLC_ARGS=()   # filled in before run 2 (--glslc-play)
+
+          # One packer run. Without --allow-other-metal first; retry with it only
+          # when the Metal compiler check is what stopped the run.
+          run_packer() {
+            local out="$1" rc
+            set +e
+            python "$BUILD_SCRIPT" \
+              "$GAME_DIR" \
+              -k "$KEYS" \
+              -o "$out" \
+              "${ROMFS_ARGS[@]}" \
+              ${GLSLC_ARGS[@]+"${GLSLC_ARGS[@]}"} \
+              --env-file "$ENVF" 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
+            rc=${PIPESTATUS[0]}
+            if [[ "$rc" -ne 0 ]] && grep -q "Metal compiler is not the one the shaders were tested with" "$RUNNER_TEMP/packer_try.log"; then
+              echo "Retrying with --allow-other-metal (the lock file records no tested compiler)."
+              python "$BUILD_SCRIPT" \
+                "$GAME_DIR" \
+                -k "$KEYS" \
+                -o "$out" \
+                "${ROMFS_ARGS[@]}" \
+                ${GLSLC_ARGS[@]+"${GLSLC_ARGS[@]}"} \
+                --env-file "$ENVF" \
+                --allow-other-metal 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
+              rc=${PIPESTATUS[0]}
+            fi
+            set -e
+            return "$rc"
+          }
+
+          echo "=== run 1: plain build ==="
+          if ! run_packer "$OUTPUT"; then
+            cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_failed.log"
+            echo "run 1 (plain build): failed (see packer_run1_failed.log)" > "$D/build_result.txt"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_ok.log"
+          ls -lh "$OUTPUT"
+          unzip -l "$OUTPUT" > "$D/ipa_listing_run1.txt" 2>&1 || true
+          cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
+          echo "run 1 (plain build): ok" > "$D/build_result.txt"
+          df -h "$RUNNER_TEMP" > "$D/disk_after_run1.txt" 2>&1 || true
+
+          # File lists of the extracted game (names and sizes only, no game data): to see where the fonts and the texts are
+          EXT="$GAME_DIR/${DM_GAME}_build/extract"
+          if [[ -d "$EXT" ]]; then
+            (cd "$EXT" && find . -maxdepth 5 -type d | head -n 800 > "$D/game_dirs.txt") || true
+            (cd "$EXT" && find . -type f \( -iname '*font*' -o -iname '*.ttf' -o -iname '*.otf' -o -iname '*.bfttf' -o -iname '*msg*' -o -iname '*text*' -o -iname '*lang*' -o -iname '*.xfbin' \) -exec ls -l {} + 2>/dev/null | head -n 4000 > "$D/game_text_font_files.txt") || true
+          fi
+
+          # The UI files, fonts, Scaleform shader cache and text-like files out of RomFS.img (and the list of every file in its CPKs)
+          if [[ "${EXPORT_TF:-false}" == "true" ]]; then
+            IMG="$(find "$EXT" -maxdepth 2 -name RomFS.img 2>/dev/null | head -n 1)"
+            MAN="$(ls "$GAME_DIR"/*_survey/extract/romfs_manifest.tsv 2>/dev/null | head -n 1)"
+            if [[ -n "$IMG" && -n "$MAN" ]]; then
+              python "$GLPATCH/export_text_fonts.py" "$IMG" "$RUNNER_TEMP/NxNative-TextFont.zip" "$D/cpk_listing.tsv" "$D/export_text_fonts.log" "$MAN" \
+                || echo "text/font export failed (see diag/export_text_fonts.log)" >> "$D/build_result.txt"
+            else
+              echo "RomFS.img or romfs_manifest.tsv not found for the text/font export" >> "$D/build_result.txt"
+            fi
+          fi
+
+          # Shaders the game compiled while it was played on the iPhone (DM_GLSLC_CAPTURE): glslc_play_connections.zip in the repo root,
+          # or loose files in glslc_play_input_connections. They go to the packer with --glslc-play for run 2.
+          GLSLC_COUNT=0
+          GLSLC_USED=0
+          GLSLC_DIR="$RUNNER_TEMP/glslc_play"
+          rm -rf "$GLSLC_DIR"
+          mkdir -p "$GLSLC_DIR"
+          if [[ "${USE_GLSLC:-true}" == "true" ]]; then
+            if [[ -f "$WORKSPACE/own_repo/glslc_play_connections.zip" ]]; then
+              unzip -o -q "$WORKSPACE/own_repo/glslc_play_connections.zip" -d "$GLSLC_DIR" || true
+            fi
+            if [[ -d "$WORKSPACE/own_repo/glslc_play_input_connections" ]]; then
+              cp -R "$WORKSPACE/own_repo/glslc_play_input_connections/." "$GLSLC_DIR/" 2>/dev/null || true
+            fi
+            rm -rf "$GLSLC_DIR/__MACOSX"
+            find "$GLSLC_DIR" -name '._*' -delete 2>/dev/null || true
+            GLSLC_COUNT="$(find "$GLSLC_DIR" -type f ! -name '.DS_Store' | wc -l | tr -d ' ')"
+            # a zip with one wrapper folder: use that folder
+            if [[ "$(find "$GLSLC_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" -eq 1 ]]; then
+              ONE="$(find "$GLSLC_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+              if [[ -n "$ONE" ]]; then GLSLC_DIR="$ONE"; fi
+            fi
+            if [[ "$GLSLC_COUNT" -gt 0 ]]; then
+              if python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--glslc-play"; then
+                GLSLC_ARGS=(--glslc-play "$GLSLC_DIR")
+                GLSLC_USED=1
+              else
+                echo "::warning::This packer has no --glslc-play; the saved shaders are not used."
+              fi
+            else
+              echo "::warning::No saved shaders found: put glslc_play_connections.zip in the root of this repository (the build is the same as run 1 without it)."
+            fi
+            (cd "$GLSLC_DIR" && find . -type f | head -n 300 > "$D/glslc_play_files.txt") || true
+          fi
+          echo "glslc-play files found: $GLSLC_COUNT (passed to the packer: $GLSLC_USED)"
+          echo "glslc-play: $GLSLC_COUNT files found, passed to the packer in run 2: $GLSLC_USED" >> "$D/build_result.txt"
+
+          # GLSL files for the OpenGL part of the game: gl_capture_connections.zip in the repo root,
+          # or loose files in gl_capture_input_connections (any folder layout, only the .vert/.frag files count)
+          CAP_TMP="$RUNNER_TEMP/gl_cap_in"
+          rm -rf "$CAP_TMP"
+          mkdir -p "$CAP_TMP"
+          CAP_COUNT=0
+          if [[ "${USE_CAP:-true}" == "true" ]]; then
+            if [[ -f "$WORKSPACE/own_repo/gl_capture_connections.zip" ]]; then
+              unzip -o -q "$WORKSPACE/own_repo/gl_capture_connections.zip" -d "$CAP_TMP" || true
+            fi
+            if [[ -d "$WORKSPACE/own_repo/gl_capture_input_connections" ]]; then
+              cp -R "$WORKSPACE/own_repo/gl_capture_input_connections/." "$CAP_TMP/" 2>/dev/null || true
+            fi
+            CAP_COUNT="$(find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' | wc -l | tr -d ' ')"
+            if [[ "$CAP_COUNT" -eq 0 ]]; then
+              echo "::warning::No GLSL files found: put gl_capture_connections.zip in the root of this repository. The OpenGL part of the game (text, UI) stays without shaders."
+            fi
+          fi
+          echo "captured GLSL files found: $CAP_COUNT"
+          echo "GL capture: $CAP_COUNT GLSL files found" >> "$D/build_result.txt"
+
+          # Run 2 only when it differs from run 1: GLSL files, saved shaders, the GL texture patch or the Naruto UI theme
+          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
+            PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
+            VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
+            echo "profile folder: $PROFILE_DIR"
+            echo "version folder: $VER_DIR"
+            if [[ "$CAP_COUNT" -gt 0 ]]; then
+              if [[ -z "$VER_DIR" ]]; then
+                echo "::error::No extracted version folder found: the GLSL files cannot be used."
+                echo "GL capture: NOT used (no version folder)" >> "$D/build_result.txt"
+              else
+                mkdir -p "$VER_DIR/gl_capture"
+                find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' \
+                  -exec cp {} "$VER_DIR/gl_capture/" \;
+                {
+                  echo "# GLSL sources captured on the iPhone with DM_GL_CAPTURE; <key>.vert / <key>.frag"
+                  (cd "$VER_DIR/gl_capture" && ls | grep -E '^[0-9a-f]{16}\.(vert|frag)$' | LC_ALL=C sort)
+                } > "$PROFILE_DIR/gl_capture.tsv"
+                echo "using $(grep -vc '^#' "$PROFILE_DIR/gl_capture.tsv" || true) captured GLSL sources"
+                echo "GL capture: gl_capture.tsv written" >> "$D/build_result.txt"
+              fi
+            fi
+
+            # Patch the GL texture code for GPUs without BC (A15 and older)
+            if [[ "${PATCH_GL:-true}" == "true" ]]; then
+              if python "$GLPATCH/apply_gl_nobc.py" dm/gfx/gl/hle_gl.m 2>&1 | tee "$D/gl_nobc_patch.txt"; then
+                git diff -- dm/gfx/gl/hle_gl.m > "$D/gl_nobc.diff" 2>&1 || true
+                echo "GL BC patch: applied" >> "$D/build_result.txt"
+              else
+                echo "GL BC patch: NOT applied (anchor problem in dm/gfx/gl/hle_gl.m)" >> "$D/build_result.txt"
+              fi
+            else
+              echo "GL BC patch: switched off" >> "$D/build_result.txt"
+            fi
+
+            # Black and orange touch buttons with Naruto icons
+            THEME_ON=0
+            GP="dm/ios/Sources/DmGamepad.m"
+            if [[ "${NARUTO_THEME:-true}" == "true" ]]; then
+              if [[ -f "$GP" ]]; then
+                cp "$GP" "$GLPATCH/DmGamepad.m.orig"
+                if python "$GLPATCH/apply_naruto_ui.py" "$GP" 2>&1 | tee "$D/naruto_ui_patch.txt"; then
+                  THEME_ON=1
+                  git diff -- "$GP" > "$D/naruto_ui.diff" 2>&1 || true
+                  echo "Naruto UI patch: applied" >> "$D/build_result.txt"
+                else
+                  cp "$GLPATCH/DmGamepad.m.orig" "$GP"
+                  echo "Naruto UI patch: NOT applied (anchor problem in $GP)" >> "$D/build_result.txt"
+                fi
+              else
+                echo "Naruto UI patch: $GP not found" >> "$D/build_result.txt"
+              fi
+            else
+              echo "Naruto UI patch: switched off" >> "$D/build_result.txt"
+            fi
+
+            echo "=== run 2: build with the saved shaders and the theme ==="
+            if run_packer "$RUNNER_TEMP/NxNative-run2.ipa"; then
+              cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run2_ok.log"
+              cp "$RUNNER_TEMP/NxNative-run2.ipa" "$OUTPUT"
+              echo "run 2 (saved shaders: $GLSLC_USED, theme: $THEME_ON): ok - NxNative.ipa is this build" >> "$D/build_result.txt"
+            else
+              cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run2_failed.log"
+              RETRY_OK=0
+              if [[ "$THEME_ON" -eq 1 ]]; then
+                echo "=== run 3: run 2 failed with the Naruto UI patch; trying again without it ==="
+                cp "$GLPATCH/DmGamepad.m.orig" "$GP"
+                echo "Naruto UI patch: reverted (the build failed with it, see packer_run2_failed.log)" >> "$D/build_result.txt"
+                if run_packer "$RUNNER_TEMP/NxNative-run3.ipa"; then
+                  cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run3_ok.log"
+                  cp "$RUNNER_TEMP/NxNative-run3.ipa" "$OUTPUT"
+                  echo "run 3 (saved shaders: $GLSLC_USED, no Naruto UI): ok - NxNative.ipa is this build" >> "$D/build_result.txt"
+                  RETRY_OK=1
+                else
+                  cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run3_failed.log"
+                fi
+              fi
+              if [[ "$RETRY_OK" -eq 0 ]]; then
+                rm -f "$PROFILE_DIR/gl_capture.tsv"
+                cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
+                echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/build_result.txt"
+              fi
+            fi
+          else
+            echo "no saved shaders and the theme is off: plain build only" >> "$D/build_result.txt"
+          fi
+
+          cat "$D/build_result.txt"
+          ls -lh "$OUTPUT"
+          unzip -l "$OUTPUT" > "$D/ipa_listing_final.txt" 2>&1 || true
+
+      - name: Prepare RomFS as one file (no parts, no zip)
+        if: ${{ !inputs.diagnostics_only && !inputs.ipa_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+
+          # 1) the place the packer reported ("image stays at ..."); 2) otherwise search for RomFS.img
+          image=""
+          if [[ -f "$RUNNER_TEMP/packer_try.log" ]]; then
+            image="$(grep -a "image stays at" "$RUNNER_TEMP/packer_try.log" | tail -1 | sed -E 's/.*image stays at //; s/[)[:space:]]+$//' || true)"
+          fi
+          if [[ -z "$image" || ! -f "$image" ]]; then
+            image="$(find "$RUNNER_TEMP" -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1 || true)"
+          fi
+          if [[ -z "$image" || ! -f "$image" ]]; then
+            echo "::error::The RomFS image was not found (see diag/romfs_search.txt)."
+            exit 1
+          fi
+          echo "RomFS image: $image"
+          echo "$image" > "$D/romfs_path.txt"
+
+          # The IPA must not carry the RomFS inside (that is the point of --romfs separate)
+          if unzip -l "$RUNNER_TEMP/NxNative.ipa" | grep -Eiq '\.app/(romfs\.img|romfs/)'; then
+            echo "::warning::The IPA contains the RomFS inside. The packer did not separate it."
+          fi
+
+          # One file, named romfs.img. A hard link needs no extra disk space.
+          mkdir -p "$RUNNER_TEMP/out"
+          ln -f "$image" "$RUNNER_TEMP/out/romfs.img" 2>/dev/null || mv "$image" "$RUNNER_TEMP/out/romfs.img"
+          ls -lh "$RUNNER_TEMP/out/romfs.img"
+          df -h "$RUNNER_TEMP" | tail -1
+
+      - name: Upload IPA (single file, no zip)
+        if: ${{ !inputs.diagnostics_only }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/NxNative.ipa
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload RomFS (single file, no zip)
+        if: ${{ !inputs.diagnostics_only && !inputs.ipa_only }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/out/romfs.img
+          archive: false
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Collect shader diagnostics
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          cp "$RUNNER_TEMP/bc.env" "$D/env_baked.txt" 2>/dev/null
+          df -h "$RUNNER_TEMP" > "$D/disk.txt" 2>&1
+          find "$RUNNER_TEMP/GameFiles" \
+            \( -path '*gl_capture*' -o -name 'gl_shaders*' -o -name 'shader_manifest*' -o -name '*.mvgl' \) \
+            -type f -exec ls -l {} + 2>/dev/null | head -n 400 > "$D/shader_files.txt"
+          find "$RUNNER_TEMP/GameFiles" -maxdepth 3 -name 'game.tsv' \
+            -exec cp {} "$D/game_profile.tsv" \; 2>/dev/null
+          # The list of every file inside the game's RomFS (names and sizes only): where the fonts and the texts are
+          for m in "$RUNNER_TEMP"/GameFiles/*_survey/extract/romfs_manifest.tsv; do
+            cp "$m" "$D/romfs_manifest.tsv" 2>/dev/null
+          done
+          cp "$RUNNER_TEMP"/GameFiles/*_build/extract/*/RomFS.img.formats "$D/" 2>/dev/null
+          find "$RUNNER_TEMP" -type f -iname '*romfs*' -exec ls -l {} + > "$D/romfs_search.txt" 2>&1
+          ls -la "$D"
+          exit 0
+
+      - name: Package diagnostics and build logs
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          shopt -s nullglob
+          OUT="$RUNNER_TEMP/zips"
+          mkdir -p "$OUT" "$RUNNER_TEMP/diag"
+
+          (cd "$RUNNER_TEMP" && zip -qr "$OUT/NxNative-Diagnostics.zip" diag)
+
+          cd "$RUNNER_TEMP"
+          LOG_ITEMS=()
+          for p in GameFiles/*_build/logs GameFiles/*_build/profile GameFiles/*_survey/survey.md; do
+            LOG_ITEMS+=("$p")
+          done
+          if [[ ${#LOG_ITEMS[@]} -gt 0 ]]; then
+            zip -qr "$OUT/NxNative-Build-Logs.zip" "${LOG_ITEMS[@]}"
+          fi
+          ls -lh "$OUT"
+          exit 0
+
+      - name: Upload diagnostics (single zip)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/zips/NxNative-Diagnostics.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload build logs (single zip)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/zips/NxNative-Build-Logs.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload text and font export (single zip)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/NxNative-TextFont.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
+        run: |
+          rm -rf \
+            "$RUNNER_TEMP/nxnative" \
+            "$RUNNER_TEMP/GameFiles" \
+            "$RUNNER_TEMP/glpatch" \
+            "$RUNNER_TEMP/gl_cap_in" \
+            "$RUNNER_TEMP/glslc_play" \
+            "$RUNNER_TEMP/out" \
+            "$RUNNER_TEMP/zips"
