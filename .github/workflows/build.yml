@@ -44,6 +44,11 @@ on:
         required: true
         type: boolean
         default: false
+      chdir_documents:
+        description: "Make the app work inside its Documents folder, so a short path like texdump/t_%d.png in a DM_ setting is written to Documents/texdump (the full path of the app folder changes with every install). Create the folder in the Files app first"
+        required: true
+        type: boolean
+        default: false
       export_text_fonts:
         description: "Read RomFS.img and publish NxNative-TextFont.zip (UI .gfx files, fonts, Scaleform shader cache, text-like files from the CPKs) and cpk_listing.tsv (every file in the CPKs) in the diagnostics"
         required: true
@@ -381,6 +386,33 @@ jobs:
 
           target.write_text(source)
           print("NS4 license gate patched into Launcher.swift; DM_LAUNCHER bypass removed.")
+          PY
+
+      - name: Work inside the Documents folder (relative paths of DM_ settings)
+        if: ${{ !inputs.diagnostics_only && inputs.chdir_documents }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          LAUNCHER="dm/ios/Sources/Launcher.swift"
+          python - "$LAUNCHER" <<'PY'
+          from pathlib import Path
+          import sys
+
+          target = Path(sys.argv[1])
+          source = target.read_text()
+          if "changeCurrentDirectoryPath" in source:
+              print("already patched")
+              raise SystemExit(0)
+          old = ".task { await restore() }"
+          new = (".task {\n"
+                 "            let docs = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? NSHomeDirectory()\n"
+                 "            _ = FileManager.default.changeCurrentDirectoryPath(docs)\n"
+                 "            await restore()\n"
+                 "        }")
+          if source.count(old) != 1:
+              raise SystemExit("Could not find the license gate .task anchor (is the license gate step before this one?)")
+          target.write_text(source.replace(old, new, 1))
+          print("working directory set to Documents at launch")
           PY
 
       - name: Record build script options, tool versions and how the key DM_ settings work
