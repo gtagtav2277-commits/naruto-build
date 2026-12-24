@@ -454,6 +454,25 @@ jobs:
           for f in docs/agents/04-graphics.md dm/gfx/README.md; do
             if [[ -f "$f" ]]; then head -c 400000 "$f" > "$D/$(echo "$f" | tr '/' '_')" || true; fi
           done
+          # The graphics and host source code (text files only, each under 600 KB), so the rendering code itself can be read
+          SRC_LIST="$RUNNER_TEMP/src_list.txt"
+          find dm/gfx dm/host dm/shader dm/tools -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.metal' -o -name '*.py' -o -name '*.md' -o -name '*.tsv' -o -name '*.inc' \) \
+            -size -600k ! -path '*/tests/*' ! -path '*/third_party/*' ! -path '*/vendor/*' 2>/dev/null | LC_ALL=C sort > "$SRC_LIST" || true
+          echo "source files listed: $(wc -l < "$SRC_LIST" | tr -d ' ')"
+          if [[ -s "$SRC_LIST" ]]; then
+            tar -czf "$D/source_gfx_host.tar.gz" -T "$SRC_LIST" 2>/dev/null || true
+            ls -lh "$D/source_gfx_host.tar.gz" || true
+          fi
+          # The big NVN / Metal backend files (over 600 KB, up to 12 MB each) in a second archive
+          BIG_LIST="$RUNNER_TEMP/big_list.txt"
+          find dm/gfx/nvn dm/gfx/tex dm/gfx/msl dm/host -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.metal' -o -name '*.inc' \) \
+            -size +599k -size -12M 2>/dev/null | LC_ALL=C sort > "$BIG_LIST" || true
+          echo "big source files listed: $(wc -l < "$BIG_LIST" | tr -d ' ')"
+          cat "$BIG_LIST" || true
+          if [[ -s "$BIG_LIST" ]]; then
+            tar -czf "$D/source_big.tar.gz" -T "$BIG_LIST" 2>/dev/null || true
+            ls -lh "$D/source_big.tar.gz" || true
+          fi
           # The same settings as the docs describe them, and the iOS side (Documents folder, env.txt)
           grep -rn -I -i -E 'env\.txt|Documents' dm/ios scripts --include='*.m' --include='*.swift' --include='*.py' 2>/dev/null | cut -c1-300 | head -n 300 > "$D/ios_documents_refs.txt" || true
           grep -rn -I -i -E 'NO_BC|BC texture|supportsBCTextureCompression|ASTC' dm --include='*.m' --include='*.c' --include='*.h' --include='*.py' 2>/dev/null | grep -v '/tests/' | cut -c1-300 | head -n 400 > "$D/bc_astc_refs.txt" || true
