@@ -17,13 +17,22 @@ on:
         type: string
         default: "0100FA10190A0000"
       low_memory_mode:
-        description: "true = lock handheld mode, no upscale and 30 fps into the app (safest for 4 GB of RAM). false = bake none of them, so resolution and fps can be changed in the app"
+        description: "true = lock handheld mode and no upscale into the app (safest for 4 GB of RAM). false = bake neither, so operation mode and upscaling (Standard / MetalFX) can be changed in Advanced settings. The frame rate has its own option (fps_mode)"
         required: true
         type: choice
         default: "true"
         options:
           - "true"
           - "false"
+      fps_mode:
+        description: "Frame rate: 30 locked, 60 (heavier on an iPhone 13), or leave it to the app so it can be changed in Advanced settings"
+        required: true
+        type: choice
+        default: "30 locked"
+        options:
+          - "30 locked"
+          - "60"
+          - "choose in the app"
       use_captured_gl_shaders:
         description: "Connections also draws with OpenGL (UI, text, some world parts). Use the GLSL files in gl_capture_connections.zip in the repo root (a zip with .vert/.frag files, the folder name inside does not matter)"
         required: true
@@ -685,6 +694,7 @@ jobs:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
           LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
+          FPS_MODE: ${{ inputs.fps_mode }}
           EXTRA_ENV: ${{ inputs.extra_env }}
           NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
           USE_GLSLC: ${{ inputs.use_glslc_play }}
@@ -1334,9 +1344,13 @@ jobs:
             cat <<'EOF' >> "$ENVF"
           DM_OPMODE=0
           DM_PRESENT_UPSCALE=off
-          DM_FPS_TARGET=30
           EOF
           fi
+          case "${FPS_MODE:-30 locked}" in
+            "30 locked") echo "DM_FPS_TARGET=30" >> "$ENVF" ;;
+            "60") echo "DM_FPS_TARGET=60" >> "$ENVF" ;;
+            *) echo "fps: left to the app" ;;
+          esac
 
           if [[ -n "${EXTRA_ENV:-}" ]]; then
             echo "$EXTRA_ENV" | tr ';' '\n' \
